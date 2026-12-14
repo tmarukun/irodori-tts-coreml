@@ -1,0 +1,28 @@
+name: build-ipa
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.3.1
+      - name: Build (unsigned)
+        run: |
+          xcodebuild build \
+            -project Examples/IrodoriV5Trial.xcodeproj \
+            -scheme IrodoriV5Trial \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/IrodoriV5Trial.app Payload/
+          zip -r IrodoriV5Trial-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: irodori-ipa
+          path: IrodoriV5Trial-unsigned.ipa
