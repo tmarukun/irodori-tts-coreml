@@ -12,5 +12,9 @@
     <array>
         <string>_irodori._tcp</string>
     </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
 </dict>
 </plist>

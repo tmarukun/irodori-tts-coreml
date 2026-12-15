@@ -24,6 +24,7 @@ struct TrialView: View {
     @State private var building = false
     @State private var pendingDeletion: IrodoriV5Reference?
     @State private var showingDeletion = false
+    @State private var englishTestText = "Hello, this is a test of the English voice."
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -71,7 +72,7 @@ struct TrialView: View {
             if model.ready { model.refreshDisplay() } else { model.refreshModels() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.refreshModels() } else { model.stopServer() }
+            model.scenePhaseChanged(phase)
         }
     }
 
@@ -139,13 +140,24 @@ struct TrialView: View {
                     if model.serverRunning {
                         Text("待ち受け中　\(model.serverAddress)")
                             .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                        Text("家の中の機器から文章を送ると、選択中の参照音声で合成してWAVを返します。使う間はこのアプリを開いたままにしてください。")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text(model.serverPortSummary)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        if let stateText = model.serverStateText {
+                            Text(stateText).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    Toggle(isOn: $model.keepaliveEnabled) {
+                        Label("バックグラウンドでも維持（無音再生）", systemImage: "moon.zzz")
+                    }
+                    .font(.subheadline)
+                    Text("オンの間は無音の音声を再生し続けて、アプリを閉じてもサーバーが応答できるようにします。電池を消費し、iOSの判断で止まることもあります。")
+                        .font(.caption).foregroundStyle(.secondary)
                     if let serverStatus = model.serverStatus {
                         Text(serverStatus).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                presetSection
+                englishSection
                 if let clip = model.currentClip {
                     AudioActions(clip: clip, model: model, useTitle: "この音声を参照に登録") {
                         model.saveAsReference(clip, title: "合成音声 · seed \(clip.result.seed)")
@@ -199,6 +211,118 @@ struct TrialView: View {
         #endif
         .background(canvas)
         .navigationTitle("Irodori V5")
+    }
+
+    private var presetSection: some View {
+        section {
+            HStack {
+                Text("ポートプリセット").font(.headline)
+                Spacer()
+                Button { model.addPreset() } label: { Label("追加", systemImage: "plus") }
+                    .buttonStyle(.borderless)
+            }
+            Text("ポートごとに声とseedを固定できます。変更は数秒後に自動で反映されます。")
+                .font(.caption).foregroundStyle(.secondary)
+            if let note = model.presetNote {
+                Text(note).font(.caption).foregroundStyle(.orange)
+            }
+            ForEach($model.presets) { $preset in
+                presetEditor($preset)
+            }
+        }
+    }
+
+    private func presetEditor(_ preset: Binding<ServerPreset>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("ポート").font(.subheadline.weight(.semibold))
+                TextField("50025", value: preset.port, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .frame(maxWidth: 90)
+                Picker("言語", selection: preset.lang) {
+                    Text("日本語").tag("ja")
+                    Text("英語").tag("en")
+                }
+                .pickerStyle(.segmented)
+                Button(role: .destructive) { model.removePreset(preset.wrappedValue) } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("プリセットを削除")
+            }
+            if preset.wrappedValue.lang == "en" {
+                Picker("英語の声", selection: preset.englishVoice) {
+                    Text("画面の選択").tag("")
+                    ForEach(KokoroEngine.uiVoices, id: \.self) { voice in Text(voice).tag(voice) }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Picker("参照音声", selection: preset.referenceName) {
+                    Text("画面の選択").tag("")
+                    ForEach(model.references) { item in Text(item.title).tag(item.title) }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack {
+                    Text("seed").font(.subheadline.weight(.semibold))
+                    TextField("画面のseed", text: preset.seed)
+                        .textFieldStyle(.roundedBorder)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                }
+                TextField("話し方の指定（任意）", text: preset.style)
+                    .textFieldStyle(.roundedBorder)
+            }
+        }
+        .padding(10)
+        .background(editor, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var englishSection: some View {
+        section {
+            Text("英語モデル（Kokoro）").font(.headline)
+            switch model.kokoroEngine.state {
+            case .notDownloaded:
+                Text("未ダウンロード（約224 MB）。ポート \(SpeechServer.englishPort.rawValue) の英語合成に使います。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button { model.kokoroEngine.download() } label: {
+                    Label("英語モデルをダウンロード", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.bordered)
+            case .downloading:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("ダウンロード中…").font(.subheadline)
+                    Spacer()
+                    Button("中止") { model.kokoroEngine.cancelDownload() }.buttonStyle(.bordered)
+                }
+            case .ready:
+                Text("利用できます。").font(.caption).foregroundStyle(.secondary)
+            case .failed(let message):
+                Text("読み込みに失敗しました: \(message)").font(.caption).foregroundStyle(.red)
+                Button { model.kokoroEngine.download() } label: {
+                    Label("再試行", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            }
+            Picker("英語の声", selection: $model.englishVoice) {
+                ForEach(KokoroEngine.uiVoices, id: \.self) { voice in Text(voice).tag(voice) }
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                TextField("English test text", text: $englishTestText)
+                    .textFieldStyle(.roundedBorder)
+                Button("テスト再生") { model.testEnglish(text: englishTestText) }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.kokoroEngine.isReady || model.busy)
+            }
+        }
     }
 
     private var header: some View {

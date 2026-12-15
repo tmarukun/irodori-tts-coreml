@@ -1,5 +1,7 @@
 import IrodoriTTSV5
 import AVFoundation
+import Combine
+import Network
 import SwiftUI
 
 struct SynthesisHistory {
@@ -105,9 +107,33 @@ final class TrialViewModel: ObservableObject {
     @Published var alert: AlertMessage?
     @Published private(set) var serverRunning = false
     @Published private(set) var serverStatus: String?
+    @Published var presets: [ServerPreset] = [] {
+        didSet { persistPresets() }
+    }
+    /// English voice used when neither the request nor the port preset
+    /// names one (Kokoro voice pack name, e.g. "af_heart").
+    @Published var englishVoice: String = "af_heart" {
+        didSet { UserDefaults.standard.set(englishVoice, forKey: "kokoroEnglishVoice") }
+    }
+    /// Whether the silent-audio keepalive runs while server mode is on.
+    @Published var keepaliveEnabled: Bool = true {
+        didSet {
+            UserDefaults.standard.set(keepaliveEnabled, forKey: "serverKeepalive")
+            applyKeepalive()
+        }
+    }
+    @Published private(set) var inBackground = false
+    @Published private(set) var presetNote: String?
+    let kokoroEngine = KokoroEngine()
+    private var cancellables: Set<AnyCancellable> = []
+    private let synthesisGate = SynthesisGate()
+    private var presetRestartPending = false
     private var speechServer: SpeechServer?
+    private var appliedPresets: [ServerPreset] = []
+    private var presetsEditedAt: Date?
     #if os(iOS)
     private var serverIdleSetting = false
+    private let keepalive = ServerKeepalive()
     #endif
 
     private let documents: URL
@@ -128,6 +154,24 @@ final class TrialViewModel: ObservableObject {
         clipDirectory = cache.appendingPathComponent("IrodoriVoiceLab")
         library = IrodoriV5ReferenceLibrary(root: support.appendingPathComponent("IrodoriVoiceLab/References"))
         engine = IrodoriV5Engine(modelDirectory: documents.appendingPathComponent("Models"), referenceLibrary: library)
+        if let data = UserDefaults.standard.data(forKey: "serverPresets"),
+           let saved = try? JSONDecoder().decode([ServerPreset].self, from: data) {
+            presets = saved
+        }
+        appliedPresets = presets
+        refreshPresetNote()
+        if let savedVoice = UserDefaults.standard.string(forKey: "kokoroEnglishVoice"),
+           KokoroEngine.isKnownVoice(savedVoice) {
+            englishVoice = savedVoice
+        }
+        if UserDefaults.standard.object(forKey: "serverKeepalive") != nil {
+            keepaliveEnabled = UserDefaults.standard.bool(forKey: "serverKeepalive")
+        }
+        // The view observes only this view model, so forward the English
+        // engine's changes or its section would never refresh.
+        kokoroEngine.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         refreshModels()
         reloadReferences()
         let selected = UserDefaults.standard.string(forKey: "trialReferenceID")
@@ -254,6 +298,12 @@ final class TrialViewModel: ObservableObject {
 
     func refreshDisplay() {
         if serverRunning { cachedWiFiAddress = SpeechServer.wifiAddress() }
+        applyPresetsIfSettled()
+        #if os(iOS)
+        // UI clip playback changes the audio session category; keep the
+        // silent loop mixed and playing while the server is up.
+        if serverRunning, keepaliveEnabled { keepalive.maintain() }
+        #endif
         if preloadID != nil, stageStarted.duration(to: .now) >= .seconds(60) {
             stopPreload(timedOut: true)
         }
@@ -364,8 +414,66 @@ final class TrialViewModel: ObservableObject {
         "\(cachedWiFiAddress ?? "アドレス不明"):\(SpeechServer.port.rawValue)"
     }
 
+    /// All ports the running server listens on, for display.
+    var serverPortSummary: String {
+        var parts = ["\(SpeechServer.port.rawValue) 日本語", "\(SpeechServer.englishPort.rawValue) 英語"]
+        for preset in validPresets {
+            parts.append("\(preset.port) \(preset.lang == "en" ? "英語" : "日本語")プリセット")
+        }
+        return parts.joined(separator: "　")
+    }
+
+    /// Honest one-line state: the keepalive is best-effort, so background
+    /// operation is reported as such, never as a guarantee.
+    var serverStateText: String? {
+        guard serverRunning else { return nil }
+        if inBackground {
+            #if os(iOS)
+            if keepaliveEnabled, keepalive.isPlaying {
+                return "バックグラウンドで待ち受け中です（無音再生で維持しています）。"
+            }
+            #endif
+            return "バックグラウンドでは止まっている可能性があります。開くと再開します。"
+        }
+        return "このアプリを開いている間、待ち受けます。"
+    }
+
     func toggleServer() {
         if serverRunning { stopServer() } else { startServer() }
+    }
+
+    /// The presets that can actually be listened on: a preset whose port
+    /// collides with a built-in port or an earlier preset is skipped (and
+    /// reported via `presetNote`, refreshed whenever presets are saved).
+    private var validPresets: [ServerPreset] {
+        var used: Set<Int> = [Int(SpeechServer.port.rawValue), Int(SpeechServer.englishPort.rawValue)]
+        var valid: [ServerPreset] = []
+        for preset in presets {
+            guard (1...65535).contains(preset.port), !used.contains(preset.port) else { continue }
+            used.insert(preset.port)
+            valid.append(preset)
+        }
+        return valid
+    }
+
+    private func refreshPresetNote() {
+        let valid = Set(validPresets.map(\.id))
+        let skipped = presets.filter { !valid.contains($0.id) }.map(\.port)
+        presetNote = skipped.isEmpty ? nil
+            : "ポート \(skipped.map(String.init).joined(separator: ", ")) は重複しているため使われていません。"
+    }
+
+    private func serverEndpoints() -> [SpeechServer.Endpoint] {
+        var endpoints = [
+            SpeechServer.Endpoint(port: SpeechServer.port, defaults: .none, isPrimary: true),
+            SpeechServer.Endpoint(port: SpeechServer.englishPort,
+                                  defaults: ServerPortDefaults(lang: "en"), isPrimary: false),
+        ]
+        for preset in validPresets {
+            guard let port = NWEndpoint.Port(rawValue: UInt16(preset.port)) else { continue }
+            endpoints.append(SpeechServer.Endpoint(port: port, defaults: preset.portDefaults, isPrimary: false))
+        }
+        return endpoints
     }
 
     func startServer() {
@@ -373,9 +481,10 @@ final class TrialViewModel: ObservableObject {
         let token = UUID()
         serverToken = token
         cachedWiFiAddress = SpeechServer.wifiAddress()
-        let server = SpeechServer(synthesize: { [weak self] text in
+        presetRestartPending = false
+        let server = SpeechServer(endpoints: serverEndpoints(), gate: synthesisGate, synthesize: { [weak self] request in
             guard let self else { throw IrodoriV5Error.input("サーバーが停止しました。") }
-            return try await self.synthesizeForServer(text: text)
+            return try await self.synthesizeForServer(request)
         }, onStatus: { [weak self] message in
             Task { @MainActor in
                 guard let self, self.serverToken == token else { return }
@@ -386,18 +495,26 @@ final class TrialViewModel: ObservableObject {
                 guard let self, self.serverToken == token else { return }
                 self.handleServerFailure(message)
             }
+        }, onWarning: { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.serverToken == token else { return }
+                self.serverStatus = message
+            }
         })
         speechServer = server
         serverRunning = true
         serverStatus = nil
+        appliedPresets = presets
         #if os(iOS)
         serverIdleSetting = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
+        applyKeepalive()
         #endif
         server.start()
     }
 
     func stopServer() {
+        presetRestartPending = false
         guard serverRunning || speechServer != nil else { return }
         speechServer?.stop()
         speechServer = nil
@@ -405,6 +522,7 @@ final class TrialViewModel: ObservableObject {
         serverRunning = false
         serverStatus = nil
         #if os(iOS)
+        keepalive.stop()
         UIApplication.shared.isIdleTimerDisabled = serverIdleSetting
         #endif
     }
@@ -416,18 +534,102 @@ final class TrialViewModel: ObservableObject {
         serverRunning = false
         serverStatus = message
         #if os(iOS)
+        keepalive.stop()
         UIApplication.shared.isIdleTimerDisabled = serverIdleSetting
         #endif
     }
 
-    /// Synthesizes one request from the LAN with the settings currently
-    /// selected in the UI (reference voice, style, seed) and returns WAV data.
-    private func synthesizeForServer(text: String) async throws -> Data {
+    private func applyKeepalive() {
+        #if os(iOS)
+        if serverRunning, keepaliveEnabled {
+            keepalive.start()
+        } else {
+            keepalive.stop()
+        }
+        #endif
+    }
+
+    /// Called from the view on scene-phase changes. The server no longer
+    /// stops when the app leaves the foreground (that is what the keepalive
+    /// is for); only the honest state flag changes.
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            inBackground = false
+            refreshModels()
+        case .background:
+            inBackground = true
+        default:
+            break
+        }
+    }
+
+    // MARK: - Port presets
+
+    private func persistPresets() {
+        presetsEditedAt = Date()
+        refreshPresetNote()
+        if let data = try? JSONEncoder().encode(presets) {
+            UserDefaults.standard.set(data, forKey: "serverPresets")
+        }
+    }
+
+    func addPreset() {
+        let used = Set(presets.map(\.port))
+        var port = 50025
+        while used.contains(port) { port += 1 }
+        presets.append(ServerPreset(port: port))
+    }
+
+    func removePreset(_ preset: ServerPreset) {
+        presets.removeAll { $0.id == preset.id }
+    }
+
+    /// Applies edited presets to the running server once editing has been
+    /// quiet for two seconds (called from the one-second UI ticker).
+    private func applyPresetsIfSettled() {
+        guard serverRunning, presets != appliedPresets,
+              let editedAt = presetsEditedAt,
+              Date().timeIntervalSince(editedAt) > 2 else { return }
+        appliedPresets = presets
+        // Go through the normal stop path so the idle timer and the
+        // keepalive are restored consistently, then restart after a short
+        // delay: NWListener cancellation is asynchronous, and rebinding
+        // 50022 immediately can fail while the old socket is still bound.
+        stopServer()
+        presetRestartPending = true
+        let snapshot = presets
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, self.presetRestartPending, !self.serverRunning,
+                  self.presets == snapshot else { return }
+            self.presetRestartPending = false
+            self.startServer()
+            if self.serverRunning { self.serverStatus = "プリセットを反映しました。" }
+        }
+    }
+
+    // MARK: - Server synthesis
+
+    /// Resolves one LAN request and synthesizes it. Resolution order:
+    /// request field, then the port's preset, then the UI selection.
+    private func synthesizeForServer(_ request: ServerSynthesisRequest) async throws -> Data {
         guard !busy else {
             throw IrodoriV5Error.input("アプリ側で処理中です。少し待ってから再送してください。")
         }
-        let request = try makeRequest(text: text, style: style, seed: seed, reference: selectedReference)
-        let result = try await engine.synthesize(request)
+        let lang = request.lang ?? request.portDefaults.lang ?? "ja"
+        if lang == "en" {
+            let voice = try resolveEnglishVoice(request)
+            return try await kokoroEngine.synthesize(text: request.text, voice: voice)
+        }
+        let reference = try resolveReference(request)
+        let resolvedSeed = request.seed ?? request.portDefaults.seed
+            ?? UInt32(self.seed.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 11
+        let resolvedStyle = request.style ?? request.portDefaults.style ?? self.style
+        let irodoriRequest = IrodoriV5Request(
+            text: request.text, style: resolvedStyle, seed: resolvedSeed,
+            referenceURL: reference.map { library.url(for: $0) })
+        let result = try await engine.synthesize(irodoriRequest)
         let folder = clipDirectory
         return try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -436,6 +638,51 @@ final class TrialViewModel: ObservableObject {
             try result.writeWAV(to: url)
             return try Data(contentsOf: url)
         }.value
+    }
+
+    /// Finds a reference voice by title (exact match first, then
+    /// case-insensitive, so a lowercase "canon" from a speech.cpp-style
+    /// client still finds the "Canon" reference).
+    private func findReference(named name: String) -> IrodoriV5Reference? {
+        references.first { $0.title == name }
+            ?? references.first { $0.title.lowercased() == name.lowercased() }
+    }
+
+    private func resolveReference(_ request: ServerSynthesisRequest) throws -> IrodoriV5Reference? {
+        let name = request.voice ?? request.portDefaults.referenceName
+        guard let name, !name.isEmpty else { return selectedReference }
+        if let found = findReference(named: name) { return found }
+        if request.voice != nil, request.strictVoice {
+            throw ServerRequestError.unknownVoice(name)
+        }
+        // Tolerant path (and preset typos): fall back to the UI selection.
+        return selectedReference
+    }
+
+    private func resolveEnglishVoice(_ request: ServerSynthesisRequest) throws -> String {
+        let name = request.voice ?? request.portDefaults.englishVoice
+        guard let name, !name.isEmpty else { return englishVoice }
+        if KokoroEngine.isKnownVoice(name) { return name }
+        if request.voice != nil, request.strictVoice {
+            throw ServerRequestError.unknownVoice(name)
+        }
+        return englishVoice
+    }
+
+    /// UI test for the English engine: synthesizes a line with the selected
+    /// English voice and plays it.
+    func testEnglish(text: String) {
+        run("英語音声を合成中…") {
+            let data = try await self.kokoroEngine.synthesize(text: text, voice: self.englishVoice)
+            let folder = self.clipDirectory
+            let url = try await Task.detached(priority: .userInitiated) {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent("english-test.wav")
+                try data.write(to: file, options: .atomic)
+                return file
+            }.value
+            self.play(url)
+        }
     }
 
     func importReference(_ url: URL) {
