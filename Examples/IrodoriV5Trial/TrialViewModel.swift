@@ -780,7 +780,7 @@ final class TrialViewModel: ObservableObject {
         let folder = clipDirectory
         let url = try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let new = folder.appendingPathComponent("Irodori-\(result.seed)-\(UUID().uuidString.prefix(6)).wav")
+            let new = folder.appendingPathComponent("Irodori-\(String(result.seed))-\(UUID().uuidString.prefix(6)).wav")
             try result.writeWAV(to: new)
             return new
         }.value

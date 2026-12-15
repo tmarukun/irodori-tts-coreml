@@ -10,6 +10,7 @@ struct ModelStorageView: View {
     @ObservedObject var model: TrialViewModel
     @State private var removal: Removal?
     @State private var confirming = false
+    @State private var englishTestText = "Hello, this is a test of the English voice."
 
     var body: some View {
         List {
@@ -22,6 +23,44 @@ struct ModelStorageView: View {
             ForEach(IrodoriV5ModelVariant.allCases, id: \.self) { variant in
                 Section(variant == .int8 ? "INT8 · 推奨" : "FP16") {
                     variantRow(variant)
+                }
+            }
+            Section("英語モデル（Kokoro）") {
+                switch model.kokoroEngine.state {
+                case .notDownloaded:
+                    Text("未ダウンロード（約224 MB）。ポート \(SpeechServer.englishPort.rawValue) の英語合成に使います。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button { model.kokoroEngine.download() } label: {
+                        Label("英語モデルをダウンロード", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(.bordered)
+                case .downloading:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("ダウンロード中…").font(.subheadline)
+                        Spacer()
+                        Button("中止") { model.kokoroEngine.cancelDownload() }.buttonStyle(.bordered)
+                    }
+                case .ready:
+                    Text("利用できます。").font(.caption).foregroundStyle(.secondary)
+                case .failed(let message):
+                    Text("読み込みに失敗しました: \(message)").font(.caption).foregroundStyle(.red)
+                    Button { model.kokoroEngine.download() } label: {
+                        Label("再試行", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Picker("英語の声", selection: $model.englishVoice) {
+                    ForEach(KokoroEngine.uiVoices, id: \.self) { voice in Text(voice).tag(voice) }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack {
+                    TextField("English test text", text: $englishTestText)
+                        .textFieldStyle(.roundedBorder)
+                    Button("テスト再生") { model.testEnglish(text: englishTestText) }
+                        .buttonStyle(.bordered)
+                        .disabled(!model.kokoroEngine.isReady || model.busy)
                 }
             }
             Section {

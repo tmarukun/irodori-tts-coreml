@@ -16,7 +16,7 @@ private let editor = Color(uiColor: .tertiarySystemFill)
 #endif
 
 struct TrialView: View {
-    private enum Page { case synthesis, models, references }
+    private enum Page { case synthesis, server, models, references }
 
     @StateObject var model: TrialViewModel
     @State private var page = Page.synthesis
@@ -24,7 +24,6 @@ struct TrialView: View {
     @State private var building = false
     @State private var pendingDeletion: IrodoriV5Reference?
     @State private var showingDeletion = false
-    @State private var englishTestText = "Hello, this is a test of the English voice."
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -38,6 +37,9 @@ struct TrialView: View {
             NavigationStack { synthesis }
                 .tabItem { Label("合成", systemImage: "waveform") }
                 .tag(Page.synthesis)
+            NavigationStack { server }
+                .tabItem { Label("サーバー", systemImage: "antenna.radiowaves.left.and.right") }
+                .tag(Page.server)
             NavigationStack { ModelStorageView(model: model) }
                 .tabItem { Label("モデル", systemImage: "internaldrive") }
                 .tag(Page.models)
@@ -132,40 +134,14 @@ struct TrialView: View {
                 .controlSize(.large)
                 .disabled(!model.ready || model.busy)
                 statusLine
-                section {
-                    Toggle(isOn: Binding(get: { model.serverRunning }, set: { _ in model.toggleServer() })) {
-                        Label("サーバーモード", systemImage: "antenna.radiowaves.left.and.right")
-                    }
-                    .disabled(!model.ready && !model.serverRunning)
-                    if model.serverRunning {
-                        Text("待ち受け中　\(model.serverAddress)")
-                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                        Text(model.serverPortSummary)
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        if let stateText = model.serverStateText {
-                            Text(stateText).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $model.keepaliveEnabled) {
-                        Label("バックグラウンドでも維持（無音再生）", systemImage: "moon.zzz")
-                    }
-                    .font(.subheadline)
-                    Text("オンの間は無音の音声を再生し続けて、アプリを閉じてもサーバーが応答できるようにします。電池を消費し、iOSの判断で止まることもあります。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let serverStatus = model.serverStatus {
-                        Text(serverStatus).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                presetSection
-                englishSection
                 if let clip = model.currentClip {
                     AudioActions(clip: clip, model: model, useTitle: "この音声を参照に登録") {
-                        model.saveAsReference(clip, title: "合成音声 · seed \(clip.result.seed)")
+                        model.saveAsReference(clip, title: "合成音声 · seed \(String(clip.result.seed))")
                     }
                 }
                 if let previous = model.previousClip {
                     Button { model.play(previous.url) } label: {
-                        Label(model.playing == previous.url ? "停止" : "前の音声を再生 · \(previous.label) · seed \(previous.seed)",
+                        Label(model.playing == previous.url ? "停止" : "前の音声を再生 · \(previous.label) · seed \(String(previous.seed))",
                               systemImage: model.playing == previous.url ? "stop.circle" : "play.circle")
                     }
                     .buttonStyle(.borderless)
@@ -211,6 +187,49 @@ struct TrialView: View {
         #endif
         .background(canvas)
         .navigationTitle("Irodori V5")
+    }
+
+    private var server: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                section {
+                    Toggle(isOn: Binding(get: { model.serverRunning }, set: { _ in model.toggleServer() })) {
+                        Label("サーバーモード", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(!model.ready && !model.serverRunning)
+                    if model.serverRunning {
+                        Text("待ち受け中　\(model.serverAddress)")
+                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(model.serverPortSummary)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        if let stateText = model.serverStateText {
+                            Text(stateText).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $model.keepaliveEnabled) {
+                        Label("バックグラウンドでも維持（無音再生）", systemImage: "moon.zzz")
+                    }
+                    .font(.subheadline)
+                    Text("オンの間は無音の音声を再生し続けて、アプリを閉じてもサーバーが応答できるようにします。電池を消費し、iOSの判断で止まることもあります。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let serverStatus = model.serverStatus {
+                        Text(serverStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                presetSection
+            }
+            .padding(.horizontal, 16)
+            #if os(macOS)
+            .padding(.top, 12)
+            .frame(maxWidth: 740)
+            #endif
+            .padding(.bottom, 24)
+        }
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
+        .background(canvas)
+        .navigationTitle("サーバー")
     }
 
     private var presetSection: some View {
@@ -281,48 +300,6 @@ struct TrialView: View {
         }
         .padding(10)
         .background(editor, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var englishSection: some View {
-        section {
-            Text("英語モデル（Kokoro）").font(.headline)
-            switch model.kokoroEngine.state {
-            case .notDownloaded:
-                Text("未ダウンロード（約224 MB）。ポート \(SpeechServer.englishPort.rawValue) の英語合成に使います。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button { model.kokoroEngine.download() } label: {
-                    Label("英語モデルをダウンロード", systemImage: "arrow.down.circle")
-                }
-                .buttonStyle(.bordered)
-            case .downloading:
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("ダウンロード中…").font(.subheadline)
-                    Spacer()
-                    Button("中止") { model.kokoroEngine.cancelDownload() }.buttonStyle(.bordered)
-                }
-            case .ready:
-                Text("利用できます。").font(.caption).foregroundStyle(.secondary)
-            case .failed(let message):
-                Text("読み込みに失敗しました: \(message)").font(.caption).foregroundStyle(.red)
-                Button { model.kokoroEngine.download() } label: {
-                    Label("再試行", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-            }
-            Picker("英語の声", selection: $model.englishVoice) {
-                ForEach(KokoroEngine.uiVoices, id: \.self) { voice in Text(voice).tag(voice) }
-            }
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack {
-                TextField("English test text", text: $englishTestText)
-                    .textFieldStyle(.roundedBorder)
-                Button("テスト再生") { model.testEnglish(text: englishTestText) }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.kokoroEngine.isReady || model.busy)
-            }
-        }
     }
 
     private var header: some View {
@@ -438,7 +415,7 @@ struct TrialView: View {
 
     private func referenceDetails(_ item: IrodoriV5Reference) -> String {
         let seconds = String(format: "%.1f秒", item.seconds)
-        return item.seed.map { "\(seconds) · seed \($0)" } ?? seconds
+        return item.seed.map { "\(seconds) · seed \(String($0))" } ?? seconds
     }
 }
 
@@ -539,7 +516,11 @@ private struct AudioActions: View {
                 }
                 ShareLink(item: clip.url) { Label("WAV", systemImage: "square.and.arrow.up") }
                 Spacer()
-                Text("seed \(clip.result.seed)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                // Format via String(): interpolating a UInt32 seed above
+                // Int32.max into a localized string can render it
+                // sign-extended to 64 bits (observed on iOS 27 with seed
+                // 4,025,220,221 shown as 18,446,744,073,439,804,541).
+                Text("seed \(String(clip.result.seed))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Button(action: use) { Label(useTitle, systemImage: "plus.circle") }.font(.subheadline)
         }

@@ -1,6 +1,25 @@
 import Foundation
 import Network
 
+/// A synthesis job that produced no result within the server's time
+/// budget. Surfaced as HTTP 500 instead of leaving the caller hanging
+/// until the connection itself times out.
+struct ServerSynthesisTimeoutError: Error, LocalizedError {
+    var errorDescription: String? {
+        "合成が時間内に終わりませんでした。エンジンが応答していない可能性があります。"
+    }
+}
+
+/// An earlier job is still running past its timeout. The engines are
+/// serial, so a new job could only queue behind a job that may never
+/// finish; failing fast (and saying why) beats another silent wait. If
+/// the stuck job ever completes, requests succeed again on their own.
+struct ServerEngineBusyError: Error, LocalizedError {
+    var errorDescription: String? {
+        "前の合成が終わっていません。エンジンが止まっている場合は、アプリを再起動してください。"
+    }
+}
+
 /// Minimal HTTP text-to-speech server for the local network.
 ///
 /// The server listens on several ports at once. Port 50022 keeps its
@@ -10,8 +29,8 @@ import Network
 /// are user-registered presets (see ServerPreset). One request per
 /// connection; synthesis is serialized through a gate shared by all ports
 /// so the engines never run two jobs at once. Connections are tracked so
-/// stop() tears everything down, and any connection left open for over two
-/// minutes is cancelled.
+/// stop() tears everything down, and any connection left open for over
+/// three minutes is cancelled.
 ///
 /// Routes (on every port):
 ///   GET  /health            -> 200 "ok"
@@ -26,6 +45,11 @@ final class SpeechServer {
     static let englishPort: NWEndpoint.Port = 50024
     static let serviceType = "_irodori._tcp"
     static let maxBodyBytes = 65_536
+    /// Hard budget for one synthesis job. A healthy job — even a cold
+    /// session load plus a long multi-segment text — finishes well inside
+    /// this; a job that exceeds it is stuck, not slow, and the caller is
+    /// told so instead of waiting forever.
+    static let synthesisTimeoutSeconds: Double = 60
 
     /// One listening port plus the defaults it contributes to resolution.
     struct Endpoint {
@@ -126,7 +150,7 @@ final class SpeechServer {
         connection.start(queue: queue)
         // A client that connects and never finishes its request must not
         // hold the connection (or a gate slot) forever.
-        queue.asyncAfter(deadline: .now() + 120) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 180) { [weak self] in
             if self?.connections[id] != nil { connection.cancel() }
         }
         receive(connection, buffer: Data(), sentContinue: false, defaults: defaults)
@@ -282,7 +306,7 @@ final class SpeechServer {
             guard let self else { return }
             await self.gate.acquire()
             do {
-                let wav = try await self.synthesize(synthesisRequest)
+                let wav = try await self.synthesizeWithTimeout(synthesisRequest)
                 await self.gate.release()
                 let seconds = Date().timeIntervalSince(started)
                 self.onStatus(String(format: "音声を返しました（%.1f秒）。", seconds))
@@ -297,6 +321,48 @@ final class SpeechServer {
                 self.onStatus("合成に失敗しました: \(error.localizedDescription)")
                 self.send(connection, status: 500, contentType: "text/plain; charset=utf-8",
                           body: Data(error.localizedDescription.utf8))
+            }
+        }
+    }
+
+    // MARK: - Synthesis with a time budget
+
+    /// Runs one synthesis job with a hard time budget. The engines are
+    /// serial actors shared with the UI: if a job ever stalls inside one
+    /// (a stuck Core ML prediction, for instance), every later job would
+    /// queue behind it and callers would wait forever with no response at
+    /// all — the failure mode this guards against. On timeout the caller
+    /// gets a 500, the underlying job is cancelled (the engines observe
+    /// cancellation between stages, so a stall between stages unwinds),
+    /// and while that job is still outstanding, later requests fail fast
+    /// with `ServerEngineBusyError` instead of silently queueing. When
+    /// the stuck job eventually finishes or unwinds, normal service
+    /// resumes on its own; only a job stuck inside a single prediction
+    /// needs an app restart, which the error message says.
+    private func synthesizeWithTimeout(_ request: ServerSynthesisRequest) async throws -> Data {
+        // The outstanding-job count lives in the shared gate, not here:
+        // preset edits create a new SpeechServer around the same gate, and
+        // a job stuck in the engine must keep blocking new work across
+        // that restart just as the gate's serialization does.
+        guard await gate.tryBeginJob() else { throw ServerEngineBusyError() }
+
+        let synthesize = self.synthesize
+        let gate = self.gate
+        return try await withCheckedThrowingContinuation { continuation in
+            let race = ResumeRace()
+            let work = Task {
+                let result: Result<Data, Error>
+                do { result = .success(try await synthesize(request)) }
+                catch { result = .failure(error) }
+                await gate.endJob()
+                race.run { continuation.resume(with: result) }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(Self.synthesisTimeoutSeconds))
+                race.run {
+                    work.cancel()
+                    continuation.resume(throwing: ServerSynthesisTimeoutError())
+                }
             }
         }
     }
@@ -336,6 +402,24 @@ final class SpeechServer {
     }
 }
 
+/// Lets exactly one of two racing closures run (used to resume a
+/// continuation from whichever of a job and its timeout finishes first).
+private final class ResumeRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func run(_ action: () -> Void) {
+        lock.lock()
+        if claimed {
+            lock.unlock()
+            return
+        }
+        claimed = true
+        lock.unlock()
+        action()
+    }
+}
+
 /// Serializes synthesis jobs: the engines are shared with the UI, and two
 /// concurrent jobs would fight over the same model session. Owned by the
 /// view model and passed to every SpeechServer instance, so a job started
@@ -344,6 +428,24 @@ final class SpeechServer {
 actor SynthesisGate {
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Jobs currently inside the engines, including ones that already
+    /// timed out for their caller. Kept here — rather than on a server
+    /// instance — so the count survives the preset-driven server restarts
+    /// that replace SpeechServer around this shared gate.
+    private var outstandingJobs = 0
+
+    /// Claims the single engine slot for a timed job. Returns false when
+    /// an earlier job is still outstanding (possibly stuck), so the new
+    /// caller can fail fast instead of queueing behind it silently.
+    func tryBeginJob() -> Bool {
+        guard outstandingJobs == 0 else { return false }
+        outstandingJobs += 1
+        return true
+    }
+
+    func endJob() {
+        outstandingJobs = max(0, outstandingJobs - 1)
+    }
 
     func acquire() async {
         if !busy {
