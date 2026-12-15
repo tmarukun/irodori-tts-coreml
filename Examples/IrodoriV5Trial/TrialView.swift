@@ -71,7 +71,7 @@ struct TrialView: View {
             if model.ready { model.refreshDisplay() } else { model.refreshModels() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.refreshModels() }
+            if phase == .active { model.refreshModels() } else { model.stopServer() }
         }
     }
 
@@ -131,6 +131,21 @@ struct TrialView: View {
                 .controlSize(.large)
                 .disabled(!model.ready || model.busy)
                 statusLine
+                section {
+                    Toggle(isOn: Binding(get: { model.serverRunning }, set: { _ in model.toggleServer() })) {
+                        Label("サーバーモード", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(!model.ready && !model.serverRunning)
+                    if model.serverRunning {
+                        Text("待ち受け中　\(model.serverAddress)")
+                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("家の中の機器から文章を送ると、選択中の参照音声で合成してWAVを返します。使う間はこのアプリを開いたままにしてください。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let serverStatus = model.serverStatus {
+                        Text(serverStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let clip = model.currentClip {
                     AudioActions(clip: clip, model: model, useTitle: "この音声を参照に登録") {
                         model.saveAsReference(clip, title: "合成音声 · seed \(clip.result.seed)")

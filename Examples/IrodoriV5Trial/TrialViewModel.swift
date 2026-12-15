@@ -103,6 +103,12 @@ final class TrialViewModel: ObservableObject {
     @Published private(set) var storageMessage: String?
     @Published private(set) var playing: URL?
     @Published var alert: AlertMessage?
+    @Published private(set) var serverRunning = false
+    @Published private(set) var serverStatus: String?
+    private var speechServer: SpeechServer?
+    #if os(iOS)
+    private var serverIdleSetting = false
+    #endif
 
     private let documents: URL
     private let store: IrodoriV5ModelStore
@@ -247,6 +253,7 @@ final class TrialViewModel: ObservableObject {
     }
 
     func refreshDisplay() {
+        if serverRunning { cachedWiFiAddress = SpeechServer.wifiAddress() }
         if preloadID != nil, stageStarted.duration(to: .now) >= .seconds(60) {
             stopPreload(timedOut: true)
         }
@@ -346,6 +353,89 @@ final class TrialViewModel: ObservableObject {
             self.play(clip.url)
             self.history.record(rtf: result.metrics.rtf, total: result.metrics.totalRTF)
         }
+    }
+
+    // MARK: - Server mode
+
+    private var serverToken: UUID?
+    private var cachedWiFiAddress: String?
+
+    var serverAddress: String {
+        "\(cachedWiFiAddress ?? "アドレス不明"):\(SpeechServer.port.rawValue)"
+    }
+
+    func toggleServer() {
+        if serverRunning { stopServer() } else { startServer() }
+    }
+
+    func startServer() {
+        guard ready, speechServer == nil else { return }
+        let token = UUID()
+        serverToken = token
+        cachedWiFiAddress = SpeechServer.wifiAddress()
+        let server = SpeechServer(synthesize: { [weak self] text in
+            guard let self else { throw IrodoriV5Error.input("サーバーが停止しました。") }
+            return try await self.synthesizeForServer(text: text)
+        }, onStatus: { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.serverToken == token else { return }
+                self.serverStatus = message
+            }
+        }, onFailure: { [weak self] message in
+            Task { @MainActor in
+                guard let self, self.serverToken == token else { return }
+                self.handleServerFailure(message)
+            }
+        })
+        speechServer = server
+        serverRunning = true
+        serverStatus = nil
+        #if os(iOS)
+        serverIdleSetting = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        #endif
+        server.start()
+    }
+
+    func stopServer() {
+        guard serverRunning || speechServer != nil else { return }
+        speechServer?.stop()
+        speechServer = nil
+        serverToken = nil
+        serverRunning = false
+        serverStatus = nil
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = serverIdleSetting
+        #endif
+    }
+
+    private func handleServerFailure(_ message: String) {
+        speechServer?.stop()
+        speechServer = nil
+        serverToken = nil
+        serverRunning = false
+        serverStatus = message
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = serverIdleSetting
+        #endif
+    }
+
+    /// Synthesizes one request from the LAN with the settings currently
+    /// selected in the UI (reference voice, style, seed) and returns WAV data.
+    private func synthesizeForServer(text: String) async throws -> Data {
+        guard !busy else {
+            throw IrodoriV5Error.input("アプリ側で処理中です。少し待ってから再送してください。")
+        }
+        let request = try makeRequest(text: text, style: style, seed: seed, reference: selectedReference)
+        let result = try await engine.synthesize(request)
+        let folder = clipDirectory
+        return try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("server-\(UUID().uuidString.prefix(6)).wav")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try result.writeWAV(to: url)
+            return try Data(contentsOf: url)
+        }.value
     }
 
     func importReference(_ url: URL) {
