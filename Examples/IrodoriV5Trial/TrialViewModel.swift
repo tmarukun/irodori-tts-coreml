@@ -125,6 +125,8 @@ final class TrialViewModel: ObservableObject {
     @Published private(set) var inBackground = false
     @Published private(set) var presetNote: String?
     let kokoroEngine = KokoroEngine()
+    /// Log of LAN synthesis requests, shown in the server tab.
+    let serverHistory = ServerSynthesisHistory()
     private var cancellables: Set<AnyCancellable> = []
     private let synthesisGate = SynthesisGate()
     private var presetRestartPending = false
@@ -172,7 +174,15 @@ final class TrialViewModel: ObservableObject {
         kokoroEngine.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        serverHistory.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         refreshModels()
+        // The Japanese models above are re-detected from disk on every
+        // launch; do the same for the English models, whose engine state
+        // is otherwise in-memory only and would report "not downloaded"
+        // after every restart despite the files still being on disk.
+        Task { await kokoroEngine.restoreIfDownloaded() }
         reloadReferences()
         let selected = UserDefaults.standard.string(forKey: "trialReferenceID")
         selectedReference = references.first { $0.id.uuidString == selected }
@@ -613,31 +623,74 @@ final class TrialViewModel: ObservableObject {
 
     /// Resolves one LAN request and synthesizes it. Resolution order:
     /// request field, then the port's preset, then the UI selection.
+    /// Every request that reaches this funnel is recorded in
+    /// `serverHistory`, with the resolved voice on success and the error
+    /// message on failure.
     private func synthesizeForServer(_ request: ServerSynthesisRequest) async throws -> Data {
-        guard !busy else {
-            throw IrodoriV5Error.input("アプリ側で処理中です。少し待ってから再送してください。")
-        }
         let lang = request.lang ?? request.portDefaults.lang ?? "ja"
-        if lang == "en" {
-            let voice = try resolveEnglishVoice(request)
-            return try await kokoroEngine.synthesize(text: request.text, voice: voice)
+        // Best-known voice label, used when resolution itself fails
+        // (unknown name, busy engine); replaced by the resolved name
+        // once resolution succeeds.
+        var voiceName = request.voice
+            ?? (lang == "en" ? request.portDefaults.englishVoice : request.portDefaults.referenceName)
+            ?? ""
+        do {
+            guard !busy else {
+                throw IrodoriV5Error.input("アプリ側で処理中です。少し待ってから再送してください。")
+            }
+            if lang == "en" {
+                let voice = try resolveEnglishVoice(request)
+                voiceName = voice
+                let data = try await kokoroEngine.synthesize(text: request.text, voice: voice)
+                serverHistory.record(port: request.port, lang: lang, voiceName: voiceName,
+                                     text: request.text,
+                                     outcome: serverOutcome(of: data))
+                return data
+            }
+            let reference = try resolveReference(request)
+            voiceName = reference?.title ?? "（参照音声なし）"
+            let resolvedSeed = request.seed ?? request.portDefaults.seed
+                ?? UInt32(self.seed.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 11
+            let resolvedStyle = request.style ?? request.portDefaults.style ?? self.style
+            let irodoriRequest = IrodoriV5Request(
+                text: request.text, style: resolvedStyle, seed: resolvedSeed,
+                referenceURL: reference.map { library.url(for: $0) })
+            let result = try await engine.synthesize(irodoriRequest)
+            let folder = clipDirectory
+            let data = try await Task.detached(priority: .userInitiated) {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let url = folder.appendingPathComponent("server-\(UUID().uuidString.prefix(6)).wav")
+                defer { try? FileManager.default.removeItem(at: url) }
+                try result.writeWAV(to: url)
+                return try Data(contentsOf: url)
+            }.value
+            serverHistory.record(port: request.port, lang: lang, voiceName: voiceName,
+                                 text: request.text,
+                                 outcome: serverOutcome(of: data))
+            return data
+        } catch {
+            serverHistory.record(port: request.port, lang: lang, voiceName: voiceName,
+                                 text: request.text,
+                                 outcome: .failure(message: Self.serverHistoryErrorMessage(for: error)))
+            throw error
         }
-        let reference = try resolveReference(request)
-        let resolvedSeed = request.seed ?? request.portDefaults.seed
-            ?? UInt32(self.seed.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 11
-        let resolvedStyle = request.style ?? request.portDefaults.style ?? self.style
-        let irodoriRequest = IrodoriV5Request(
-            text: request.text, style: resolvedStyle, seed: resolvedSeed,
-            referenceURL: reference.map { library.url(for: $0) })
-        let result = try await engine.synthesize(irodoriRequest)
-        let folder = clipDirectory
-        return try await Task.detached(priority: .userInitiated) {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent("server-\(UUID().uuidString.prefix(6)).wav")
-            defer { try? FileManager.default.removeItem(at: url) }
-            try result.writeWAV(to: url)
-            return try Data(contentsOf: url)
-        }.value
+    }
+
+    /// The history outcome for a job that produced audio. The only
+    /// canceller of a server job is the server's own time budget: when
+    /// it fired, the caller already received a timeout error, so the
+    /// entry must not claim a success the caller never saw.
+    private func serverOutcome(of data: Data) -> ServerSynthesisHistory.Entry.Outcome {
+        Task.isCancelled
+            ? .failure(message: Self.serverTimeoutHistoryMessage)
+            : .success(durationSeconds: WAVDuration.seconds(of: data))
+    }
+
+    private static let serverTimeoutHistoryMessage =
+        "サーバー側の制限時間（\(Int(SpeechServer.synthesisTimeoutSeconds))秒）を超えたため中断されました"
+
+    private static func serverHistoryErrorMessage(for error: Error) -> String {
+        Task.isCancelled ? serverTimeoutHistoryMessage : error.localizedDescription
     }
 
     /// Finds a reference voice by title (exact match first, then

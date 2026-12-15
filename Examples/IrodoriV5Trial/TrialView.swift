@@ -217,6 +217,7 @@ struct TrialView: View {
                     }
                 }
                 presetSection
+                historySection
             }
             .padding(.horizontal, 16)
             #if os(macOS)
@@ -249,6 +250,66 @@ struct TrialView: View {
                 presetEditor($preset)
             }
         }
+    }
+
+    private var historySection: some View {
+        section {
+            HStack {
+                Text("合成履歴").font(.headline)
+                Spacer()
+                if !model.serverHistory.entries.isEmpty {
+                    Button(role: .destructive) { model.serverHistory.clear() } label: {
+                        Label("すべて消去", systemImage: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            Text("サーバー経由の合成リクエストです（新しい順、最大\(ServerSynthesisHistory.limit)件、アプリを閉じると消えます）。")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.serverHistory.entries.isEmpty {
+                Text("まだ履歴がありません。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(model.serverHistory.entries) { entry in
+                    historyRow(entry)
+                }
+            }
+        }
+    }
+
+    private func historyRow(_ entry: ServerSynthesisHistory.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(entry.date, format: .dateTime.hour().minute().second())
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("ポート \(String(entry.port))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(entry.lang == "en" ? "英語" : "日本語")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !entry.voiceName.isEmpty {
+                    Text(entry.voiceName)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                switch entry.outcome {
+                case .success(let duration):
+                    if let duration {
+                        Text(String(format: "成功（%.1f秒）", duration))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("成功").font(.caption).foregroundStyle(.secondary)
+                    }
+                case .failure:
+                    Text("失敗").font(.caption.weight(.semibold)).foregroundStyle(.red)
+                }
+            }
+            Text(entry.text).font(.subheadline).lineLimit(2)
+            if case .failure(let message) = entry.outcome {
+                Text(message).font(.caption).foregroundStyle(.red).lineLimit(3)
+            }
+        }
+        .padding(10)
+        .background(editor, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func presetEditor(_ preset: Binding<ServerPreset>) -> some View {

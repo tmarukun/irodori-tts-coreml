@@ -10,7 +10,7 @@ struct ModelStorageView: View {
     @ObservedObject var model: TrialViewModel
     @State private var removal: Removal?
     @State private var confirming = false
-    @State private var englishTestText = "Hello, this is a test of the English voice."
+    @State private var englishTestText = KokoroEngine.testText
 
     var body: some View {
         List {
@@ -37,12 +37,19 @@ struct ModelStorageView: View {
                 case .downloading:
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("ダウンロード中…").font(.subheadline)
+                        Text(model.kokoroEngine.isRestoring ? "保存済みのモデルを読み込み中…" : "ダウンロード中…").font(.subheadline)
                         Spacer()
                         Button("中止") { model.kokoroEngine.cancelDownload() }.buttonStyle(.bordered)
                     }
                 case .ready:
                     Text("利用できます。").font(.caption).foregroundStyle(.secondary)
+                    if model.kokoroEngine.isWarmingUp {
+                        Text("初回合成の準備中…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let warmupError = model.kokoroEngine.warmupError {
+                        Text("初回合成の準備でエラーがありました: \(warmupError)")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 case .failed(let message):
                     Text("読み込みに失敗しました: \(message)").font(.caption).foregroundStyle(.red)
                     Button { model.kokoroEngine.download() } label: {

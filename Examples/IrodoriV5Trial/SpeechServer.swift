@@ -109,7 +109,7 @@ final class SpeechServer {
                     }
                 }
                 listener.newConnectionHandler = { [weak self] connection in
-                    self?.handle(connection, defaults: endpoint.defaults)
+                    self?.handle(connection, defaults: endpoint.defaults, port: Int(endpoint.port.rawValue))
                 }
                 listener.start(queue: queue)
                 listeners.append(listener)
@@ -136,7 +136,7 @@ final class SpeechServer {
 
     // MARK: - Connection handling
 
-    private func handle(_ connection: NWConnection, defaults: ServerPortDefaults) {
+    private func handle(_ connection: NWConnection, defaults: ServerPortDefaults, port: Int) {
         let id = ObjectIdentifier(connection)
         connections[id] = connection
         connection.stateUpdateHandler = { [weak self] state in
@@ -153,17 +153,17 @@ final class SpeechServer {
         queue.asyncAfter(deadline: .now() + 180) { [weak self] in
             if self?.connections[id] != nil { connection.cancel() }
         }
-        receive(connection, buffer: Data(), sentContinue: false, defaults: defaults)
+        receive(connection, buffer: Data(), sentContinue: false, defaults: defaults, port: port)
     }
 
-    private func receive(_ connection: NWConnection, buffer: Data, sentContinue: Bool, defaults: ServerPortDefaults) {
+    private func receive(_ connection: NWConnection, buffer: Data, sentContinue: Bool, defaults: ServerPortDefaults, port: Int) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             var buffer = buffer
             if let data { buffer.append(data) }
             switch Self.parse(buffer) {
             case .request(let request):
-                self.respond(connection, request: request, defaults: defaults)
+                self.respond(connection, request: request, defaults: defaults, port: port)
                 return
             case .invalid:
                 self.send(connection, status: 400, contentType: "text/plain; charset=utf-8",
@@ -175,7 +175,7 @@ final class SpeechServer {
             if !sentContinue, Self.expectsContinue(buffer) {
                 connection.send(content: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8),
                                 completion: .idempotent)
-                self.receive(connection, buffer: buffer, sentContinue: true, defaults: defaults)
+                self.receive(connection, buffer: buffer, sentContinue: true, defaults: defaults, port: port)
                 return
             }
             if error != nil || isComplete || buffer.count > Self.maxBodyBytes + 16_384 {
@@ -183,7 +183,7 @@ final class SpeechServer {
                           body: Data("bad request".utf8))
                 return
             }
-            self.receive(connection, buffer: buffer, sentContinue: sentContinue, defaults: defaults)
+            self.receive(connection, buffer: buffer, sentContinue: sentContinue, defaults: defaults, port: port)
         }
     }
 
@@ -241,7 +241,7 @@ final class SpeechServer {
         return header.lowercased().contains("expect: 100-continue")
     }
 
-    private func respond(_ connection: NWConnection, request: Request, defaults: ServerPortDefaults) {
+    private func respond(_ connection: NWConnection, request: Request, defaults: ServerPortDefaults, port: Int) {
         if request.method == "GET", request.path == "/health" {
             send(connection, status: 200, contentType: "text/plain; charset=utf-8", body: Data("ok\n".utf8))
             return
@@ -299,7 +299,8 @@ final class SpeechServer {
             style: style?.isEmpty == true ? nil : style,
             lang: lang,
             strictVoice: request.path == "/tts",
-            portDefaults: defaults)
+            portDefaults: defaults,
+            port: port)
         onStatus("リクエストを受信しました。")
         let started = Date()
         Task { [weak self] in
