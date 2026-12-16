@@ -2,16 +2,36 @@ import FluidAudio
 import Foundation
 
 /// English synthesis via FluidAudio's Kokoro-82M Core ML models
-/// (KokoroAneManager, ANE v3 pipeline). The models (~224 MB) are downloaded
-/// by the SDK into Application Support on first use, so they survive an
-/// overwrite install and never touch the Japanese model's storage. The
-/// files also survive an app restart; `restoreIfDownloaded()` re-loads
-/// them at launch so the in-memory state matches what is on disk.
+/// (KokoroAneManager, legacy 7-stage chain, CPU-only compute units). The
+/// models are downloaded by the SDK into Application Support on first
+/// use, so they survive an overwrite install and never touch the
+/// Japanese model's storage. The files also survive an app restart;
+/// `restoreIfDownloaded()` re-loads them at launch so the in-memory
+/// state matches what is on disk.
+///
+/// Why not the ANE v3 pipeline: since iOS 27, the Neural Engine is
+/// off-limits to backgrounded apps without a continued-processing
+/// entitlement this app does not carry, so every LAN request that
+/// arrived while the app was in the background failed with "Error in
+/// building plan" — while the mostly-CPU Japanese models kept working.
+/// The v3 loader accepts only its ANE-based routings (.default /
+/// .aneTailGpu), so the ANE cannot be avoided within v3. The legacy
+/// chain honors `computeUnits: .cpuOnly` through its public API, which
+/// keeps every stage off both the Neural Engine and the GPU (also
+/// revoked in the background) at the cost of slower synthesis — and
+/// the BART G2P fallback model is loaded CPU-only by the SDK itself
+/// (FluidAudio 0.17.6; re-check on a bump), so the whole English path
+/// stays off the ANE. CPU inference remains
+/// available to a background-running process, so requests that reach
+/// the server can now run to completion. Assets downloaded for
+/// the earlier v3 build live in a separate SDK folder and are ignored
+/// here: the legacy path reports "not downloaded" until its own asset
+/// set has been fetched.
 ///
 /// The SDK's own documentation notes that physical-device inference is not
-/// yet validated by its authors, and that some iOS versions carry a Core ML
-/// advisory for this pipeline. Failures are therefore surfaced to the UI
-/// verbatim instead of being hidden.
+/// yet validated by its authors, and its initialize() logs a Core ML
+/// advisory for this backend on recent iOS versions. Failures are
+/// therefore surfaced to the UI verbatim instead of being hidden.
 @MainActor
 final class KokoroEngine: ObservableObject {
     enum State: Equatable {
@@ -22,10 +42,10 @@ final class KokoroEngine: ObservableObject {
     }
 
     @Published private(set) var state: State = .notDownloaded
-    /// Message of the most recent foreground warm-up failure, if any. The
-    /// models themselves loaded fine when this is set; only the first
-    /// prediction's plan building failed, so it is shown as a warning in
-    /// the UI rather than flipping the state to .failed.
+    /// Message of the most recent warm-up failure, if any. The
+    /// models themselves loaded fine when this is set; only the warm-up
+    /// syntheses failed, so it is shown as a warning in the UI rather
+    /// than flipping the state to .failed.
     @Published private(set) var warmupError: String?
     /// True while the post-download warm-up synthesis is still running.
     @Published private(set) var isWarmingUp = false
@@ -67,7 +87,9 @@ final class KokoroEngine: ObservableObject {
                 // A fresh manager per attempt: a superseded task may still
                 // be inside initialize() on the previous manager after a
                 // cancel, and two initialize() calls must not share one.
-                let manager = KokoroAneManager(version: .v3)
+                // Legacy chain + CPU-only units: see the class comment for
+                // why the ANE v3 pipeline cannot serve background requests.
+                let manager = KokoroAneManager(computeUnits: .cpuOnly, version: .legacy)
                 self.manager = manager
                 try await manager.initialize()
                 // A cancelled (or superseded) download must not flip the
@@ -88,10 +110,10 @@ final class KokoroEngine: ObservableObject {
     /// test exercises.
     static let testText = "Hello, this is a test of the English voice."
 
-    /// A longer paragraph for the second warm-up pass. The v3 pipeline
-    /// keeps several size-bucketed variants of its stages and picks one
-    /// per input length, so a single short line may leave the larger
-    /// buckets' plans unbuilt; a paragraph exercises the large end.
+    /// A longer paragraph for the second warm-up pass. The legacy chain
+    /// caps one pass at 512 phoneme tokens and auto-chunks longer input,
+    /// so a single short line would leave the chunking path and the
+    /// longer-sequence shapes unexercised; a paragraph covers both.
     private static let warmupLongText =
         "The quick brown fox jumps over the lazy dog while the morning sun "
         + "climbs over the quiet hills. A gentle wind moves through the "
@@ -102,29 +124,23 @@ final class KokoroEngine: ObservableObject {
         + "have made for the weekend ahead of them."
 
     /// A line with a word no English lexicon contains, so the warm-up
-    /// also forces the BART G2P model's first prediction (the fallback
-    /// for out-of-vocabulary words) into the foreground. Without it, a
-    /// server text containing a proper noun could hit that model's
-    /// first prediction — and its plan build — in the background.
+    /// also exercises the BART G2P fallback path (used for
+    /// out-of-vocabulary words such as proper nouns in server texts),
+    /// not just the lexicon path the other two lines take.
     private static let warmupG2PText = "Irodori speaks English now."
 
-    /// Runs real syntheses right after the models load. Loading the
-    /// models does not build the Core ML execution plans — the ANE/GPU
-    /// plans are built at the first prediction — and iOS will not build
-    /// them while the app is backgrounded (neither the Neural Engine nor
-    /// Metal is available there), which made the first LAN request fail
-    /// with "Error in building plan" even though the same synthesis from
-    /// the model tab (always foreground) worked. Downloads start from
-    /// the model tab, i.e. in the foreground, so warming up here moves
-    /// those first predictions into the foreground and later server
-    /// requests reuse the built plans. (A launch-time restore can also
-    /// start a load; if the app is backgrounded before the warm-up runs,
-    /// the warm-up can fail the same way — that stays a recorded warning,
-    /// and the next foreground synthesis rebuilds the plans.) A warm-up
-    /// failure is
-    /// recorded in `warmupError` instead of failing the download: the
-    /// models are loaded, and a later foreground synthesis (e.g. the
-    /// test button) can still build the plans.
+    /// Runs real syntheses right after the models load. On the earlier
+    /// ANE build this existed to move the first predictions — when Core
+    /// ML builds its execution plans — into the foreground, because iOS
+    /// will not build ANE/GPU plans in the background. The CPU-only
+    /// legacy chain has no such restriction, so the warm-up is no longer
+    /// load-bearing; it is kept because it exercises the whole path
+    /// (phonemizer, BART G2P fallback, chunking, all seven stages) at
+    /// download time, while the user is still looking at the model tab,
+    /// and records any failure in `warmupError` instead of letting the
+    /// first LAN request discover it. A warm-up failure does not fail
+    /// the download: the models are loaded, and a later synthesis (e.g.
+    /// the test button) retries the same path.
     private func warmUp(manager: KokoroAneManager, id: UUID) async {
         isWarmingUp = true
         defer { if downloadID == id { isWarmingUp = false } }
@@ -144,16 +160,20 @@ final class KokoroEngine: ObservableObject {
     /// report "not downloaded" — in the model tab and to LAN callers —
     /// even though the SDK keeps the files in Application Support, which
     /// iOS neither purges nor drops on an overwrite install. The probe
-    /// mirrors the SDK's on-disk layout (FluidAudio 0.17.6,
-    /// KokoroAneV3Assets): `manifest.json` only lands in the cache
-    /// directory as the final step of a completed download, so its
-    /// presence next to the vocab and the stage packages is a reliable
-    /// "download finished" marker. When the markers are there, this
-    /// simply runs the normal load path: the SDK checksum-verifies every
-    /// file and reuses what is on disk (a file that is missing or corrupt
-    /// despite the markers would be re-fetched by the SDK on its own).
-    /// When they are not, the state stays .notDownloaded and nothing is
-    /// downloaded.
+    /// mirrors the SDK's own "already downloaded" test for the legacy
+    /// chain (FluidAudio 0.17.6, KokoroAneResourceDownloader.ensureModels):
+    /// the download is complete exactly when every entry of
+    /// `ModelNames.KokoroAne.requiredModels` — the seven stage bundles,
+    /// the vocab, and the default voice pack — is present in the repo
+    /// directory. When they are, this simply runs the normal load path
+    /// and the SDK reuses what is on disk. The test is existence-only —
+    /// the SDK's own check is the same — so a bundle left half-written
+    /// by an interrupted download is not re-fetched; it surfaces as a
+    /// load failure instead, the same as it would on a manual download.
+    /// When the markers are not all there, the state stays
+    /// .notDownloaded and nothing is downloaded. The ANE-v3 assets an
+    /// older build fetched live in a different folder (`ANE-v3/…`) and
+    /// deliberately do not count: the legacy chain needs its own set.
     func restoreIfDownloaded() async {
         guard state == .notDownloaded else { return }
         let present = await Task.detached { Self.completedDownloadOnDisk() }.value
@@ -169,32 +189,26 @@ final class KokoroEngine: ObservableObject {
         if downloadID == id { isRestoring = false }
     }
 
-    /// The cache revision FluidAudio 0.17.6 pins for the ANE-v3 assets
-    /// (KokoroAneV3Assets.revision). The probe deliberately checks this
-    /// exact folder — the one the SDK's initialize() will use — instead
-    /// of accepting any revision: a folder left by a different SDK pin
-    /// must not trigger a "restore" that would actually download into a
-    /// new folder. If the SDK dependency is ever bumped, update this.
-    private static let sdkCacheRevision = "6c0750dd02ef9d981fb82f147d784a3f171755ee"
-
-    /// Whether a completed English v3 download exists in the SDK's cache
-    /// directory (Application Support/fluidaudio/Models/... on iOS).
+    /// Whether a completed English legacy download exists in the SDK's
+    /// cache directory (Application Support/fluidaudio/Models/... on
+    /// iOS). The marker list is exactly `ModelNames.KokoroAne.
+    /// requiredModels` in FluidAudio 0.17.6 — the same set the SDK's
+    /// ensureModels() checks before deciding to download — including
+    /// the renamed v2 stage bundles; if the SDK dependency is ever
+    /// bumped, re-check that set. The `.mlmodelc` entries are bundle
+    /// directories, for which fileExists is the right test.
     nonisolated private static func completedDownloadOnDisk() -> Bool {
         guard let support = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask).first
         else { return false }
         let english = support.appendingPathComponent(
-            "fluidaudio/Models/kokoro-82m-coreml/ANE-v3/\(sdkCacheRevision)/en")
+            "fluidaudio/Models/kokoro-82m-coreml/ANE")
         let fileManager = FileManager.default
-        // manifest.json is written last by the SDK's download, so it
-        // certifies the rest; the package manifests and base/ rule out a
-        // skeleton directory left by an interrupted run.
         let markers = [
-            "manifest.json", "vocab.json", "base", "fast/native-source.json",
-            "fast/KokoroAlbert_32.mlpackage/Manifest.json",
-            "fast/KokoroAlbert_64.mlpackage/Manifest.json",
-            "decoder/KokoroDecoderPre_120.mlpackage/Manifest.json",
-            "decoder/KokoroDecoderPre_200.mlpackage/Manifest.json",
+            "KokoroAlbert.mlmodelc", "KokoroPostAlbert.mlmodelc",
+            "KokoroAlignment.mlmodelc", "KokoroProsody_v2.mlmodelc",
+            "KokoroNoise_v2.mlmodelc", "KokoroVocoder.mlmodelc",
+            "KokoroTail_v2.mlmodelc", "vocab.json", "af_heart.bin",
         ]
         return markers.allSatisfy {
             fileManager.fileExists(atPath: english.appendingPathComponent($0).path)
@@ -240,12 +254,14 @@ final class KokoroEngine: ObservableObject {
         }
         // The download task only finishes after its warm-up pass, so
         // awaiting it here keeps any caller (UI test or LAN server) from
-        // racing the first prediction the warm-up is meant to perform in
-        // the foreground. The warm-up calls the manager directly, never
-        // this method, so this cannot deadlock.
+        // racing the warm-up on the shared manager. On the CPU route the
+        // warm-up takes noticeably longer than it did on the ANE build,
+        // so the first request after a load can wait a while. The
+        // warm-up calls the manager directly, never this method, so this
+        // cannot deadlock.
         await downloadTask?.value
         let data = try await manager.synthesize(text: text, voice: voice.isEmpty ? nil : voice)
-        // A success means the plans are built now, whatever an earlier
+        // A success means the whole path works now, whatever an earlier
         // warm-up attempt reported.
         warmupError = nil
         return data
