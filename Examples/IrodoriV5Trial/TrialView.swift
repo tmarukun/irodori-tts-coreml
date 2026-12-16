@@ -166,8 +166,8 @@ struct TrialView: View {
                                 Text("中央値")
                                 Text("P95")
                             }.foregroundStyle(.secondary)
-                            historyRow("合成", synthesis)
-                            historyRow("ロード込", total)
+                            synthesisHistoryRow("合成", synthesis)
+                            synthesisHistoryRow("ロード込", total)
                         }
                         .font(.footnote.monospacedDigit())
                         Text("最大50回。事前ロード・参照候補の作成・保存・再生を除きます。P95は遅い側の目安で、20回未満では最大値です。")
@@ -590,7 +590,7 @@ private struct AudioActions: View {
     }
 }
 
-private func historyRow(_ title: String, _ summary: SynthesisHistory.Summary) -> some View {
+private func synthesisHistoryRow(_ title: String, _ summary: SynthesisHistory.Summary) -> some View {
     GridRow {
         Text(title)
         Text("\(summary.belowTarget)/\(summary.count)")
