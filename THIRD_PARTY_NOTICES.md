@@ -16,6 +16,8 @@ the conditions of the checkpoint, tokenizer, audio codec or reference recordings
 | DACVAE base weights | [facebook/dacvae-watermarked](https://huggingface.co/facebook/dacvae-watermarked/tree/8680102d141858a21bd533543966a2eb2e569f92) | Apache-2.0, [Meta clarification for weights](https://huggingface.co/facebook/dacvae-watermarked/discussions/1); [text](LICENSES/Apache-2.0.txt) |
 | Descript DAC architecture | [descriptinc/descript-audio-codec](https://github.com/descriptinc/descript-audio-codec), Copyright (c) 2023-present, Descript | MIT, [text](LICENSES/Descript-MIT.txt) |
 | ONNX intermediate conversion | [raratu/Onsei-iOS-Models](https://huggingface.co/raratu/Onsei-iOS-Models/tree/158b33fdb7fe95753922586c76bc8640feafd897) | Inherits the component terms above; immutable input digests are in `Conversion/sources.lock.json` in the code repository |
+| llama.cpp inference runtime (bundled via the llama.swift package, llama.cpp b13368) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), Copyright (c) 2023-2026 The ggml authors | MIT, [text](LICENSES/MIT.txt) |
+| LFM3-1.7B model (downloaded in-app, not bundled) | [LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF), file `LFM3-1.7B-QAD-Q4_0.gguf` | LFM Open License v1.0, [text](LICENSES/LFM3-LFM-Open-License-1.0.txt) |
 
 ## V5 sample and model conversion
 
