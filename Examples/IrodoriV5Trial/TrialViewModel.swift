@@ -127,6 +127,29 @@ final class TrialViewModel: ObservableObject {
     let kokoroEngine = KokoroEngine()
     /// Log of LAN synthesis requests, shown in the server tab.
     let serverHistory = ServerSynthesisHistory()
+    /// On-device LLM model files (Phase 3) and its inference engine.
+    /// The store probes the disk at init, so downloaded models are
+    /// restored on launch exactly like the TTS packs.
+    let llmStore: LLMModelStore
+    let llamaEngine = LlamaEngine()
+    /// The conversation tab's controller. Created at the end of init:
+    /// it needs closures back into this view model.
+    private(set) var conversation: ConversationController!
+    /// The personality (system) prompt for conversations. Edited in
+    /// the model tab, persisted, and read fresh for every turn.
+    @Published var personalityPrompt: String = TrialViewModel.defaultPersonalityPrompt {
+        didSet { UserDefaults.standard.set(personalityPrompt, forKey: "llmPersonalityPrompt") }
+    }
+    /// The default personality: a gentle spoken partner who answers
+    /// in short sentences. Deliberately carries no name and no
+    /// personal information.
+    static let defaultPersonalityPrompt =
+        "あなたは、やさしくて穏やかな話し相手です。返事は音声で読み上げられるので、一文を短く区切り、簡潔に話してください。長い説明や箇条書きは避け、自然な話し言葉で、会話のキャッチボールを大切にしてください。難しい言葉や記号は使わないでください。"
+    /// True while a conversation turn is generating or speaking. The
+    /// server keepalive is suspended for that span: conversation
+    /// playback takes the audio session with a non-mixing category,
+    /// and the silent loop must not fight it (Phase 3 coordination).
+    private var conversationActive = false
     private var cancellables: Set<AnyCancellable> = []
     private let synthesisGate = SynthesisGate()
     private var presetRestartPending = false
@@ -153,6 +176,7 @@ final class TrialViewModel: ObservableObject {
         self.documents = documents
         self.modelSource = modelSource
         store = IrodoriV5ModelStore(directory: support.appendingPathComponent("IrodoriVoiceLab/Downloads"))
+        llmStore = LLMModelStore(directory: support.appendingPathComponent("IrodoriVoiceLab/LLM"))
         clipDirectory = cache.appendingPathComponent("IrodoriVoiceLab")
         library = IrodoriV5ReferenceLibrary(root: support.appendingPathComponent("IrodoriVoiceLab/References"))
         engine = IrodoriV5Engine(modelDirectory: documents.appendingPathComponent("Models"), referenceLibrary: library)
@@ -177,6 +201,9 @@ final class TrialViewModel: ObservableObject {
         serverHistory.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        llmStore.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         refreshModels()
         // The Japanese models above are re-detected from disk on every
         // launch; do the same for the English models, whose engine state
@@ -186,6 +213,31 @@ final class TrialViewModel: ObservableObject {
         reloadReferences()
         let selected = UserDefaults.standard.string(forKey: "trialReferenceID")
         selectedReference = references.first { $0.id.uuidString == selected }
+        if let savedPrompt = UserDefaults.standard.string(forKey: "llmPersonalityPrompt") {
+            personalityPrompt = savedPrompt
+        }
+        conversation = ConversationController(
+            store: llmStore,
+            engine: llamaEngine,
+            systemPrompt: { [weak self] in
+                self?.personalityPrompt ?? TrialViewModel.defaultPersonalityPrompt
+            },
+            speechAvailable: { [weak self] in
+                guard let self else { return false }
+                return self.ready && self.selectedReference != nil
+            },
+            synthesizeSpeech: { [weak self] sentence in
+                guard let self else {
+                    throw IrodoriV5Error.input("読み上げを準備できませんでした。")
+                }
+                return try await self.synthesizeConversationSentence(sentence)
+            },
+            onActivityChange: { [weak self] active in
+                self?.conversationActivityChanged(active)
+            })
+        conversation.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     var busy: Bool { activity != nil }
@@ -311,8 +363,10 @@ final class TrialViewModel: ObservableObject {
         applyPresetsIfSettled()
         #if os(iOS)
         // UI clip playback changes the audio session category; keep the
-        // silent loop mixed and playing while the server is up.
-        if serverRunning, keepaliveEnabled { keepalive.maintain() }
+        // silent loop mixed and playing while the server is up. While a
+        // conversation turn owns the audio session, the loop stays
+        // suspended instead (see conversationActivityChanged).
+        if serverRunning, keepaliveEnabled, !conversationActive { keepalive.maintain() }
         #endif
         if preloadID != nil, stageStarted.duration(to: .now) >= .seconds(60) {
             stopPreload(timedOut: true)
@@ -413,6 +467,53 @@ final class TrialViewModel: ObservableObject {
             self.play(clip.url)
             self.history.record(rtf: result.metrics.rtf, total: result.metrics.totalRTF)
         }
+    }
+
+    // MARK: - Conversation (Phase 3)
+
+    /// Conversation turns and the server keepalive time-share the
+    /// audio session: a turn suspends the silent loop, and when the
+    /// turn ends the loop resumes if server mode is still on.
+    private func conversationActivityChanged(_ active: Bool) {
+        conversationActive = active
+        #if os(iOS)
+        if active {
+            keepalive.suspend()
+        } else {
+            keepalive.resume()
+            if serverRunning, keepaliveEnabled { keepalive.maintain() }
+        }
+        #endif
+    }
+
+    /// Synthesizes one reply sentence in the selected reference voice
+    /// and returns the WAV file for the conversation controller to
+    /// play and clean up. Uses the same request builder as the trial
+    /// synthesis, so the voice, style and seed match the app settings.
+    private func synthesizeConversationSentence(_ sentence: String) async throws -> URL {
+        let request = try makeRequest(text: sentence, style: style, seed: seed,
+                                      reference: selectedReference)
+        let result = try await engine.synthesize(request)
+        let folder = clipDirectory.appendingPathComponent("Conversation", isDirectory: true)
+        return try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("sentence-\(UUID().uuidString.prefix(6)).wav")
+            try result.writeWAV(to: url)
+            return url
+        }.value
+    }
+
+    /// Deletes a downloaded LLM model: unloads it from the engine
+    /// first when it is the loaded one, then removes the file.
+    func deleteLLMModel(_ info: LLMModelInfo) {
+        Task {
+            await llamaEngine.unload(modelID: info.id)
+            llmStore.delete(info)
+        }
+    }
+
+    func resetPersonalityPrompt() {
+        personalityPrompt = Self.defaultPersonalityPrompt
     }
 
     // MARK: - Server mode
@@ -551,7 +652,7 @@ final class TrialViewModel: ObservableObject {
 
     private func applyKeepalive() {
         #if os(iOS)
-        if serverRunning, keepaliveEnabled {
+        if serverRunning, keepaliveEnabled, !conversationActive {
             keepalive.start()
         } else {
             keepalive.stop()

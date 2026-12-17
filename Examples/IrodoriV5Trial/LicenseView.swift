@@ -34,6 +34,12 @@ private struct LicenseView: View {
                     document("Descript Audio Codec", "LICENSES/Descript-MIT.txt", "MIT")
                     document("変換元のバージョンと設定", "V5/provenance.json")
                 }
+                Section("端末内 LLM") {
+                    document("llama.cpp（推論ランタイム）", "LICENSES/MIT.txt", "MIT")
+                    document("LFM3-1.7B（LiquidAI）", "LICENSES/LFM3-LFM-Open-License-1.0.txt", "LFM Open License v1.0")
+                    Text("LFM3 は端末内でのみ動かし、クラウドには送信しません。モデルの利用は LFM Open License v1.0 に従います。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("サンプルアプリと Swift SDK") {
                     document("アプリと SDK のライセンス", "LICENSE", "Apache 2.0")
                     document("著作権表示と変更内容", "NOTICE")

@@ -19,9 +19,30 @@ final class ServerKeepalive {
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
 
+    /// While suspended, nothing in this class may touch the audio
+    /// session or restart the loop. Conversation mode (Phase 3) sets
+    /// this: its spoken replies take the session over (a different
+    /// category, no mixing), and the silent loop fighting back would
+    /// break the playback. The two modes are time-shared instead.
+    private(set) var suspended = false
+
     var isPlaying: Bool { player?.isPlaying == true }
 
+    /// Pauses the silent loop and stops re-asserting the session
+    /// until `resume()`. The player is kept so resuming is cheap.
+    func suspend() {
+        suspended = true
+        player?.pause()
+    }
+
+    /// Clears the suspension; the caller re-runs `maintain()` (or the
+    /// periodic display refresh does) to actually restart the loop.
+    func resume() {
+        suspended = false
+    }
+
     func start() {
+        guard !suspended else { return }
         guard player == nil else {
             maintain()
             return
@@ -48,6 +69,7 @@ final class ServerKeepalive {
     /// switches the shared session to .spokenAudio without .mixWithOthers;
     /// without this, the silent loop would start ducking other apps' audio.
     func maintain() {
+        guard !suspended else { return }
         guard let player else {
             start()
             return
@@ -61,6 +83,12 @@ final class ServerKeepalive {
     }
 
     func stop() {
+        // `suspended` is deliberately not cleared here: stop() can be
+        // reached mid-conversation (server restart after a preset
+        // edit, keepalive toggle), and clearing it would let the loop
+        // restart over conversation playback. resume() is the only
+        // way out of a suspension; if the server comes back while a
+        // turn is still running, the turn's end resumes the loop.
         player?.stop()
         player = nil
         if let interruptionObserver {
@@ -83,13 +111,14 @@ final class ServerKeepalive {
             guard let self,
                   let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+            guard !self.suspended else { return }
             try? AVAudioSession.sharedInstance().setActive(true)
             if self.player?.isPlaying == false { self.player?.play() }
         }
         routeObserver = center.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
+            guard let self, !self.suspended else { return }
             if self.player?.isPlaying == false { self.player?.play() }
         }
     }
