@@ -4,16 +4,16 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
-		51858F570000000000000001 = { isa = PBXProject; buildConfigurationList = 51858F570000000000000008; compatibilityVersion = "Xcode 14.0"; developmentRegion = ja; hasScannedForEncodings = 0; knownRegions = (ja, en, Base,); mainGroup = 51858F570000000000000002; packageReferences = (51858F57000000000000000C, 51858F570000000000000071, 51858F570000000000000078,); productRefGroup = 51858F570000000000000004; projectDirPath = ""; projectRoot = ""; targets = (51858F570000000000000005,); };
+		51858F570000000000000001 = { isa = PBXProject; buildConfigurationList = 51858F570000000000000008; compatibilityVersion = "Xcode 14.0"; developmentRegion = ja; hasScannedForEncodings = 0; knownRegions = (ja, en, Base,); mainGroup = 51858F570000000000000002; packageReferences = (51858F57000000000000000C, 51858F570000000000000071, 51858F570000000000000078, 51858F570000000000000087, 51858F570000000000000090,); productRefGroup = 51858F570000000000000004; projectDirPath = ""; projectRoot = ""; targets = (51858F570000000000000005,); };
 		51858F570000000000000002 = { isa = PBXGroup; children = (51858F570000000000000003, 51858F570000000000000004, 51858F570000000000000050,); sourceTree = "<group>"; };
-		51858F570000000000000003 = { isa = PBXGroup; children = (51858F570000000000000020, 51858F570000000000000021, 51858F570000000000000022, 51858F570000000000000023, 51858F570000000000000024, 51858F570000000000000025, 51858F570000000000000026, 51858F570000000000000027, 51858F570000000000000028, 51858F570000000000000029, 51858F570000000000000030, 51858F570000000000000031, 51858F570000000000000074, 51858F570000000000000076,); path = IrodoriV5Trial; sourceTree = "<group>"; };
+		51858F570000000000000003 = { isa = PBXGroup; children = (51858F570000000000000020, 51858F570000000000000021, 51858F570000000000000022, 51858F570000000000000023, 51858F570000000000000024, 51858F570000000000000025, 51858F570000000000000026, 51858F570000000000000027, 51858F570000000000000028, 51858F570000000000000029, 51858F570000000000000030, 51858F570000000000000031, 51858F570000000000000074, 51858F570000000000000076, 51858F570000000000000081, 51858F570000000000000083, 51858F570000000000000085,); path = IrodoriV5Trial; sourceTree = "<group>"; };
 		51858F570000000000000004 = { isa = PBXGroup; children = (51858F570000000000000007,); name = Products; sourceTree = "<group>"; };
-		51858F570000000000000005 = { isa = PBXNativeTarget; buildConfigurationList = 51858F570000000000000009; buildPhases = (51858F570000000000000006, 51858F57000000000000000A, 51858F57000000000000000E, 51858F570000000000000070,); buildRules = (); dependencies = (); name = IrodoriV5Trial; packageProductDependencies = (51858F57000000000000000D, 51858F570000000000000072, 51858F570000000000000079,); productName = IrodoriV5Trial; productReference = 51858F570000000000000007; productType = "com.apple.product-type.application"; };
-		51858F570000000000000006 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (51858F570000000000000040, 51858F570000000000000041, 51858F570000000000000042, 51858F570000000000000043, 51858F570000000000000044, 51858F570000000000000045, 51858F570000000000000047, 51858F570000000000000048, 51858F570000000000000049, 51858F570000000000000057, 51858F570000000000000058, 51858F570000000000000075, 51858F570000000000000077,); runOnlyForDeploymentPostprocessing = 0; };
+		51858F570000000000000005 = { isa = PBXNativeTarget; buildConfigurationList = 51858F570000000000000009; buildPhases = (51858F570000000000000006, 51858F57000000000000000A, 51858F57000000000000000E, 51858F570000000000000070,); buildRules = (); dependencies = (); name = IrodoriV5Trial; packageProductDependencies = (51858F57000000000000000D, 51858F570000000000000072, 51858F570000000000000079, 51858F570000000000000088, 51858F570000000000000091,); productName = IrodoriV5Trial; productReference = 51858F570000000000000007; productType = "com.apple.product-type.application"; };
+		51858F570000000000000006 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (51858F570000000000000040, 51858F570000000000000041, 51858F570000000000000042, 51858F570000000000000043, 51858F570000000000000044, 51858F570000000000000045, 51858F570000000000000047, 51858F570000000000000048, 51858F570000000000000049, 51858F570000000000000057, 51858F570000000000000058, 51858F570000000000000075, 51858F570000000000000077, 51858F570000000000000082, 51858F570000000000000084, 51858F570000000000000086,); runOnlyForDeploymentPostprocessing = 0; };
 		51858F570000000000000007 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IrodoriV5Trial.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		51858F570000000000000008 = { isa = XCConfigurationList; buildConfigurations = (51858F57000000000000000F, 51858F570000000000000010,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		51858F570000000000000009 = { isa = XCConfigurationList; buildConfigurations = (51858F570000000000000011, 51858F570000000000000012,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		51858F57000000000000000A = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (51858F57000000000000000B, 51858F570000000000000073, 51858F570000000000000080,); runOnlyForDeploymentPostprocessing = 0; };
+		51858F57000000000000000A = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (51858F57000000000000000B, 51858F570000000000000073, 51858F570000000000000080, 51858F570000000000000089, 51858F570000000000000092,); runOnlyForDeploymentPostprocessing = 0; };
 		51858F57000000000000000B = { isa = PBXBuildFile; productRef = 51858F57000000000000000D; };
 		51858F57000000000000000C = { isa = XCLocalSwiftPackageReference; relativePath = ..; };
 		51858F57000000000000000D = { isa = XCSwiftPackageProductDependency; package = 51858F57000000000000000C; productName = IrodoriTTSV5; };
@@ -23,6 +23,18 @@
 		51858F570000000000000078 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/mattt/llama.swift.git"; requirement = { kind = exactVersion; version = 3.2.0; }; };
 		51858F570000000000000079 = { isa = XCSwiftPackageProductDependency; package = 51858F570000000000000078; productName = LlamaSwift; };
 		51858F570000000000000080 = { isa = PBXBuildFile; productRef = 51858F570000000000000079; };
+		51858F570000000000000087 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/argmaxinc/WhisperKit.git"; requirement = { kind = exactVersion; version = 1.1.1; }; };
+		51858F570000000000000088 = { isa = XCSwiftPackageProductDependency; package = 51858F570000000000000087; productName = WhisperKit; };
+		51858F570000000000000089 = { isa = PBXBuildFile; productRef = 51858F570000000000000088; };
+		51858F570000000000000090 = { isa = XCLocalSwiftPackageReference; relativePath = "../Packages/IrodoriSpeechCpp"; };
+		51858F570000000000000091 = { isa = XCSwiftPackageProductDependency; package = 51858F570000000000000090; platformFilters = (ios, ); productName = IrodoriSpeechCpp; };
+		51858F570000000000000092 = { isa = PBXBuildFile; platformFilters = (ios, ); productRef = 51858F570000000000000091; };
+		51858F570000000000000081 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSupport.swift; sourceTree = "<group>"; };
+		51858F570000000000000082 = { isa = PBXBuildFile; fileRef = 51858F570000000000000081; };
+		51858F570000000000000083 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ASREngines.swift; sourceTree = "<group>"; };
+		51858F570000000000000084 = { isa = PBXBuildFile; fileRef = 51858F570000000000000083; };
+		51858F570000000000000085 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationView.swift; sourceTree = "<group>"; };
+		51858F570000000000000086 = { isa = PBXBuildFile; fileRef = 51858F570000000000000085; };
 		51858F570000000000000074 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
 		51858F570000000000000075 = { isa = PBXBuildFile; fileRef = 51858F570000000000000074; };
 		51858F570000000000000076 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationView.swift; sourceTree = "<group>"; };
@@ -77,6 +89,7 @@
 				CURRENT_PROJECT_VERSION = 14;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Irodori V5";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "会話と翻訳のために、あなたの声を端末の中で音声認識します。録音が外部に送信されることはありません。";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_FILE[sdk=iphone*]" = "IrodoriV5Trial/Info-iOS.plist";
@@ -106,6 +119,7 @@
 				CURRENT_PROJECT_VERSION = 14;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Irodori V5";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "会話と翻訳のために、あなたの声を端末の中で音声認識します。録音が外部に送信されることはありません。";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_FILE[sdk=iphone*]" = "IrodoriV5Trial/Info-iOS.plist";
