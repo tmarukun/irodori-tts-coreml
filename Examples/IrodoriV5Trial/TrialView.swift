@@ -16,7 +16,7 @@ private let editor = Color(uiColor: .tertiarySystemFill)
 #endif
 
 struct TrialView: View {
-    private enum Page { case conversation, server, models }
+    private enum Page { case conversation, translation, server, models }
 
     @StateObject var model: TrialViewModel
     @State private var page = Page.conversation
@@ -41,6 +41,13 @@ struct TrialView: View {
             }
             .tabItem { Label("会話", systemImage: "message") }
             .tag(Page.conversation)
+            NavigationStack {
+                TranslationView(model: model, controller: model.translation) {
+                    page = .models
+                }
+            }
+            .tabItem { Label("翻訳", systemImage: "character.bubble") }
+            .tag(Page.translation)
             NavigationStack { server }
                 .tabItem { Label("サーバー", systemImage: "antenna.radiowaves.left.and.right") }
                 .tag(Page.server)
@@ -82,6 +89,14 @@ struct TrialView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             model.scenePhaseChanged(phase)
+        }
+        .onChange(of: page) { old, _ in
+            // One microphone, one set of engines: a session never
+            // keeps running on a tab the user has left (it would
+            // record the other tab's spoken output, and both tabs
+            // would fight over the shared ASR service).
+            if old == .conversation { model.conversation.stop() }
+            if old == .translation { model.translation.stop() }
         }
     }
 

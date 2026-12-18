@@ -40,6 +40,14 @@ private struct LicenseView: View {
                     Text("LFM3 は端末内でのみ動かし、クラウドには送信しません。モデルの利用は LFM Open License v1.0 に従います。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("音声認識") {
+                    Link("ReazonSpeech NeMo v2（モデル、Apache 2.0）", destination: URL(string: "https://huggingface.co/reazon-research/reazonspeech-nemo-v2")!)
+                    Link("speech.cpp / IrodoriSpeechCpp（認識ランタイム、MIT）", destination: URL(string: "https://github.com/Corvelis/irodori-tts-iphone")!)
+                    Link("WhisperKit（認識ランタイム、MIT）", destination: URL(string: "https://github.com/argmaxinc/WhisperKit")!)
+                    Link("Whisper large-v3-turbo（モデル、MIT）", destination: URL(string: "https://huggingface.co/argmaxinc/whisperkit-coreml")!)
+                    Text("音声認識はすべて端末内で行い、録音が外部に送信されることはありません。認識モデルはアプリ内ダウンロードで取得します（同梱はしていません）。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("サンプルアプリと Swift SDK") {
                     document("アプリと SDK のライセンス", "LICENSE", "Apache 2.0")
                     document("著作権表示と変更内容", "NOTICE")

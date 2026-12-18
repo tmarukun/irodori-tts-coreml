@@ -8,6 +8,8 @@
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>家の中の機器（Atomやパソコン）からの読み上げリクエストを受け付けるために、ローカルネットワークを使います。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>会話と翻訳のために、あなたの声を端末内で音声認識します。録音が外部に送信されることはありません。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_irodori._tcp</string>

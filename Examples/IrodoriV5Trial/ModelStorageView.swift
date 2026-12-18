@@ -6,6 +6,8 @@ struct ModelStorageView: View {
         case installed(IrodoriV5ModelVariant)
         case partial(IrodoriV5ModelVariant)
         case llm(LLMModelInfo)
+        case reazonASR
+        case whisperASR
     }
 
     @ObservedObject var model: TrialViewModel
@@ -83,6 +85,23 @@ struct ModelStorageView: View {
                 }
             }
             Section {
+                reazonRow
+                whisperRow
+                Picker("会話タブの音声認識", selection: Binding(
+                    get: { model.asrStore.conversationEngine },
+                    set: { model.asrStore.conversationEngine = $0 })) {
+                    ForEach(ConversationASREngine.allCases) { engine in
+                        Text(engine.displayName).tag(engine)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } header: {
+                Text("音声認識（ASR）")
+            } footer: {
+                Text("ReazonSpeech は日本語専用で会話タブ向き、Whisper は日英両対応で翻訳タブ（言語の自動判定を含む）に使います。2つの認識エンジンは同時に読み込まず、使う方だけを読み込みます。")
+            }
+            Section {
                 TextEditor(text: $model.personalityPrompt)
                     .frame(minHeight: 96)
                 Button("デフォルトに戻す") { model.resetPersonalityPrompt() }
@@ -157,6 +176,8 @@ struct ModelStorageView: View {
                 case let .installed(variant): model.removeDownloaded(variant)
                 case let .partial(variant): model.discardPartial(variant)
                 case let .llm(info): model.deleteLLMModel(info)
+                case .reazonASR: model.deleteReazonASR()
+                case .whisperASR: model.deleteWhisperASR()
                 }
             }
         } message: { item in
@@ -164,6 +185,8 @@ struct ModelStorageView: View {
             case let .installed(variant): Text("\(variant.label) のダウンロード版を端末から削除します。")
             case let .partial(variant): Text("\(variant.label) のダウンロード途中のファイルを削除します。")
             case let .llm(info): Text("\(info.displayName) を端末から削除します。")
+            case .reazonASR: Text("ReazonSpeech モデルを端末から削除します。")
+            case .whisperASR: Text("Whisper モデルを端末から削除します。")
             }
         }
         .onAppear { model.refreshModels() }
@@ -205,10 +228,99 @@ struct ModelStorageView: View {
                 Button(role: .destructive) { confirm(.llm(info)) } label: {
                     Label("モデルを削除", systemImage: "trash")
                 }
-                .disabled(model.conversation.phase != .idle)
+                .disabled(model.conversation.phase != .idle || model.translation.phase != .idle)
             case .failed(let message):
                 Text("失敗しました: \(message)").font(.caption).foregroundStyle(.red)
                 Button { model.llmStore.download(info) } label: {
+                    Label("再試行", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var reazonRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("ReazonSpeech（日本語）").font(.subheadline.weight(.semibold))
+            Text("NeMo v2 の Q4_K 版を speech.cpp で実行します。会話タブの日本語認識に使います。")
+                .font(.caption).foregroundStyle(.secondary)
+            switch model.asrStore.reazonState {
+            case .notDownloaded:
+                Text("未ダウンロード（約357 MB）。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button { model.asrStore.downloadReazon() } label: {
+                    Label("ダウンロード", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.bordered)
+            case .downloading:
+                if let progress = model.asrStore.reazonProgress {
+                    ProgressView(value: progress.fraction) {
+                        Text("ダウンロード中…")
+                    } currentValueLabel: {
+                        Text("\(formatBytes(progress.receivedBytes)) / \(formatBytes(progress.totalBytes))")
+                            .monospacedDigit()
+                    }
+                } else {
+                    ProgressView("ダウンロード中…")
+                }
+                Button("中止") { model.asrStore.cancelReazonDownload() }.buttonStyle(.bordered)
+            case .ready:
+                Label("利用できます", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                Button(role: .destructive) { confirm(.reazonASR) } label: {
+                    Label("モデルを削除", systemImage: "trash")
+                }
+                .disabled(model.conversation.phase != .idle || model.translation.phase != .idle)
+            case .failed(let message):
+                Text("失敗しました: \(message)").font(.caption).foregroundStyle(.red)
+                Button { model.asrStore.downloadReazon() } label: {
+                    Label("再試行", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var whisperRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Whisper large-v3-turbo（日英）").font(.subheadline.weight(.semibold))
+            Text("圧縮版（約626 MB）を WhisperKit で実行します。翻訳タブと、言語の自動判定（ミックス）に使います。")
+                .font(.caption).foregroundStyle(.secondary)
+            switch model.asrStore.whisperState {
+            case .notDownloaded:
+                Text("未ダウンロード（約626 MB）。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button { model.asrStore.downloadWhisper() } label: {
+                    Label("ダウンロード", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.bordered)
+            case .downloading:
+                if let fraction = model.asrStore.whisperProgress {
+                    ProgressView(value: fraction) {
+                        Text("ダウンロード中…")
+                    } currentValueLabel: {
+                        Text("\(Int(fraction * 100))%").monospacedDigit()
+                    }
+                } else {
+                    ProgressView("ダウンロード中…")
+                }
+                Button("中止") { model.asrStore.cancelWhisperDownload() }.buttonStyle(.bordered)
+            case .ready:
+                Label("利用できます", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                if let summary = model.asrStore.whisperComputeSummary {
+                    Text("読み込み方式: \(summary)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button(role: .destructive) { confirm(.whisperASR) } label: {
+                    Label("モデルを削除", systemImage: "trash")
+                }
+                .disabled(model.conversation.phase != .idle || model.translation.phase != .idle)
+            case .failed(let message):
+                Text("失敗しました: \(message)").font(.caption).foregroundStyle(.red)
+                Button { model.asrStore.downloadWhisper() } label: {
                     Label("再試行", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)

@@ -132,9 +132,16 @@ final class TrialViewModel: ObservableObject {
     /// restored on launch exactly like the TTS packs.
     let llmStore: LLMModelStore
     let llamaEngine = LlamaEngine()
+    /// Speech-recognition model files (Phase 3 Step 2+) and the
+    /// exclusive ASR service that owns both recognition engines.
+    let asrStore: ASRModelStore
+    let asrService = ASRService()
     /// The conversation tab's controller. Created at the end of init:
     /// it needs closures back into this view model.
     private(set) var conversation: ConversationController!
+    /// The translation tab's controller, created alongside the
+    /// conversation controller.
+    private(set) var translation: TranslationController!
     /// The personality (system) prompt for conversations. Edited in
     /// the model tab, persisted, and read fresh for every turn.
     @Published var personalityPrompt: String = TrialViewModel.defaultPersonalityPrompt {
@@ -150,6 +157,10 @@ final class TrialViewModel: ObservableObject {
     /// playback takes the audio session with a non-mixing category,
     /// and the silent loop must not fight it (Phase 3 coordination).
     private var conversationActive = false
+    /// Same, for the translation tab (listening, translating or
+    /// speaking). Either feature suspends the keepalive.
+    private var translationActive = false
+    private var voiceFeatureActive: Bool { conversationActive || translationActive }
     private var cancellables: Set<AnyCancellable> = []
     private let synthesisGate = SynthesisGate()
     private var presetRestartPending = false
@@ -177,6 +188,7 @@ final class TrialViewModel: ObservableObject {
         self.modelSource = modelSource
         store = IrodoriV5ModelStore(directory: support.appendingPathComponent("IrodoriVoiceLab/Downloads"))
         llmStore = LLMModelStore(directory: support.appendingPathComponent("IrodoriVoiceLab/LLM"))
+        asrStore = ASRModelStore(support: support)
         clipDirectory = cache.appendingPathComponent("IrodoriVoiceLab")
         library = IrodoriV5ReferenceLibrary(root: support.appendingPathComponent("IrodoriVoiceLab/References"))
         engine = IrodoriV5Engine(modelDirectory: documents.appendingPathComponent("Models"), referenceLibrary: library)
@@ -204,6 +216,17 @@ final class TrialViewModel: ObservableObject {
         llmStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        asrStore.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        // Surface the Whisper compute route the service settled on
+        // (ANE / GPU / CPU fallback) in the model tab.
+        let asrStoreRef = asrStore
+        Task {
+            await asrService.setComputeSummaryHandler { summary in
+                Task { @MainActor in asrStoreRef.whisperComputeSummary = summary }
+            }
+        }
         refreshModels()
         // The Japanese models above are re-detected from disk on every
         // launch; do the same for the English models, whose engine state
@@ -234,8 +257,55 @@ final class TrialViewModel: ObservableObject {
             },
             onActivityChange: { [weak self] active in
                 self?.conversationActivityChanged(active)
+            },
+            transcribeVoice: { [weak self] url in
+                guard let self else { throw ASREngineError.reazonNotDownloaded }
+                return try await self.asrService.transcribeJapanese(
+                    file: url,
+                    engine: self.asrStore.conversationEngine,
+                    reazonFile: self.asrStore.reazonState == .ready ? self.asrStore.reazonFileURL : nil,
+                    whisperFolder: self.asrStore.whisperState == .ready ? self.asrStore.whisperFolder : nil,
+                    whisperBase: self.asrStore.whisperBase)
+            },
+            voiceAvailable: { [weak self] in
+                self?.asrStore.conversationEngineReady ?? false
             })
         conversation.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        translation = TranslationController(
+            store: llmStore,
+            engine: llamaEngine,
+            transcribe: { [weak self] url, language in
+                guard let self,
+                      self.asrStore.whisperState == .ready,
+                      let folder = self.asrStore.whisperFolder
+                else { throw ASREngineError.whisperNotDownloaded }
+                return try await self.asrService.transcribeBilingual(
+                    file: url, whisperFolder: folder,
+                    whisperBase: self.asrStore.whisperBase, language: language)
+            },
+            whisperAvailable: { [weak self] in
+                self?.asrStore.whisperState == .ready
+            },
+            synthesizeJapanese: { [weak self] sentence in
+                guard let self else {
+                    throw IrodoriV5Error.input("読み上げを準備できませんでした。")
+                }
+                return try await self.synthesizeConversationSentence(sentence)
+            },
+            synthesizeEnglish: { [weak self] text in
+                guard let self else { throw KokoroEngineError.notDownloaded }
+                return try await self.synthesizeEnglishToFile(text)
+            },
+            japaneseSpeechAvailable: { [weak self] in
+                guard let self else { return false }
+                return self.ready && self.selectedReference != nil
+            },
+            onActivityChange: { [weak self] active in
+                self?.translationActivityChanged(active)
+            })
+        translation.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
     }
@@ -364,9 +434,9 @@ final class TrialViewModel: ObservableObject {
         #if os(iOS)
         // UI clip playback changes the audio session category; keep the
         // silent loop mixed and playing while the server is up. While a
-        // conversation turn owns the audio session, the loop stays
-        // suspended instead (see conversationActivityChanged).
-        if serverRunning, keepaliveEnabled, !conversationActive { keepalive.maintain() }
+        // conversation or translation turn owns the audio session, the
+        // loop stays suspended instead (see applyVoiceFeatureActivity).
+        if serverRunning, keepaliveEnabled, !voiceFeatureActive { keepalive.maintain() }
         #endif
         if preloadID != nil, stageStarted.duration(to: .now) >= .seconds(60) {
             stopPreload(timedOut: true)
@@ -471,13 +541,23 @@ final class TrialViewModel: ObservableObject {
 
     // MARK: - Conversation (Phase 3)
 
-    /// Conversation turns and the server keepalive time-share the
-    /// audio session: a turn suspends the silent loop, and when the
-    /// turn ends the loop resumes if server mode is still on.
+    /// Conversation turns, translation work and the server
+    /// keepalive time-share the audio session: while either voice
+    /// feature is active the silent loop is suspended, and when the
+    /// last one ends the loop resumes if server mode is still on.
     private func conversationActivityChanged(_ active: Bool) {
         conversationActive = active
+        applyVoiceFeatureActivity()
+    }
+
+    private func translationActivityChanged(_ active: Bool) {
+        translationActive = active
+        applyVoiceFeatureActivity()
+    }
+
+    private func applyVoiceFeatureActivity() {
         #if os(iOS)
-        if active {
+        if voiceFeatureActive {
             keepalive.suspend()
         } else {
             keepalive.resume()
@@ -503,12 +583,42 @@ final class TrialViewModel: ObservableObject {
         }.value
     }
 
+    /// Synthesizes one English text with Kokoro and returns the WAV
+    /// file (the translation tab's English speech and its replay).
+    private func synthesizeEnglishToFile(_ text: String) async throws -> URL {
+        let data = try await kokoroEngine.synthesize(text: text, voice: englishVoice)
+        let folder = clipDirectory.appendingPathComponent("Translation", isDirectory: true)
+        return try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("english-\(UUID().uuidString.prefix(6)).wav")
+            try data.write(to: url, options: .atomic)
+            return url
+        }.value
+    }
+
     /// Deletes a downloaded LLM model: unloads it from the engine
     /// first when it is the loaded one, then removes the file.
     func deleteLLMModel(_ info: LLMModelInfo) {
         Task {
             await llamaEngine.unload(modelID: info.id)
             llmStore.delete(info)
+        }
+    }
+
+    /// Deletes an ASR model: releases whichever engine the ASR
+    /// service currently holds first, so no engine keeps a deleted
+    /// file mapped, then removes the files.
+    func deleteReazonASR() {
+        Task {
+            await asrService.releaseAll()
+            asrStore.deleteReazon()
+        }
+    }
+
+    func deleteWhisperASR() {
+        Task {
+            await asrService.releaseAll()
+            asrStore.deleteWhisper()
         }
     }
 
@@ -652,7 +762,7 @@ final class TrialViewModel: ObservableObject {
 
     private func applyKeepalive() {
         #if os(iOS)
-        if serverRunning, keepaliveEnabled, !conversationActive {
+        if serverRunning, keepaliveEnabled, !voiceFeatureActive {
             keepalive.start()
         } else {
             keepalive.stop()
