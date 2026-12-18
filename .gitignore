@@ -24,3 +24,7 @@ __pycache__/
 *.app/
 .env
 .env.*
+
+# Vendored copy of the upstream IrodoriSpeechCpp package (placed by hand,
+# see Packages/README.md) — not part of this repository.
+Packages/IrodoriSpeechCpp/

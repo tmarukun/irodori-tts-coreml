@@ -18,6 +18,10 @@ the conditions of the checkpoint, tokenizer, audio codec or reference recordings
 | ONNX intermediate conversion | [raratu/Onsei-iOS-Models](https://huggingface.co/raratu/Onsei-iOS-Models/tree/158b33fdb7fe95753922586c76bc8640feafd897) | Inherits the component terms above; immutable input digests are in `Conversion/sources.lock.json` in the code repository |
 | llama.cpp inference runtime (bundled via the llama.swift package, llama.cpp b13368) | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), Copyright (c) 2023-2026 The ggml authors | MIT, [text](LICENSES/MIT.txt) |
 | LFM3-1.7B model (downloaded in-app, not bundled) | [LiquidAI/LFM3-1.7B-GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF), file `LFM3-1.7B-QAD-Q4_0.gguf` | LFM Open License v1.0, [text](LICENSES/LFM3-LFM-Open-License-1.0.txt) |
+| speech.cpp runtime and IrodoriSpeechCpp package (bundled via a copy of the upstream package under `Packages/IrodoriSpeechCpp`, trimmed to its speech-recognition sources — see `Packages/README.md`) | [Corvelis/irodori-tts-iphone](https://github.com/Corvelis/irodori-tts-iphone), speech.cpp by nyosegawa | MIT (texts inside the package's `LICENSES/` folder) |
+| ReazonSpeech NeMo v2 model, Q4_K GGUF (downloaded in-app, not bundled) | [sakasegawa/reazonspeech-nemo-v2-GGUF](https://huggingface.co/sakasegawa/reazonspeech-nemo-v2-GGUF), file `reazonspeech-nemo-619M-v2-Q4_K.gguf`, revision `ed04d9ee2cd156414982a7c0f6123c6fd1093904`; original model [reazon-research/reazonspeech-nemo-v2](https://huggingface.co/reazon-research/reazonspeech-nemo-v2) | Apache-2.0, [text](LICENSES/Apache-2.0.txt) |
+| WhisperKit runtime (Swift package, version 1.1.1) | [argmaxinc/WhisperKit](https://github.com/argmaxinc/WhisperKit) | MIT (text in the package repository) |
+| Whisper large-v3-turbo Core ML models, 626 MB variant (downloaded in-app, not bundled) | [argmaxinc/whisperkit-coreml](https://huggingface.co/argmaxinc/whisperkit-coreml), folder `openai_whisper-large-v3-v20240930_626MB`; original model OpenAI Whisper | MIT (text in the model repository) |
 
 ## V5 sample and model conversion
 
